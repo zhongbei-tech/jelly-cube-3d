@@ -15,6 +15,10 @@ on:
         description: Retry iOS without building or uploading Android
         type: boolean
         default: false
+      use_intel_macos:
+        description: Use an Intel macOS 26 runner for iOS when arm64 capacity is exhausted
+        type: boolean
+        default: false
       dry_run:
         description: Build debug/unsigned packages without signing or store upload
         type: boolean
@@ -24,7 +28,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: jellycube3d-${{ github.ref }}
+  group: jellycube3d-${{ github.ref }}-${{ inputs.ios_only && 'ios-retry' || 'release' }}
   cancel-in-progress: false
 
 env:
@@ -230,8 +234,11 @@ jobs:
     if: ${{ !inputs.android_only }}
     name: iOS IPA -> TestFlight
     needs: versions
-    runs-on: macos-latest
+    runs-on: ${{ inputs.use_intel_macos && 'macos-26-intel' || 'macos-latest' }}
     timeout-minutes: 120
+    concurrency:
+      group: jellycube3d-ios-${{ github.ref }}
+      cancel-in-progress: false
     env:
       VERSION: ${{ needs.versions.outputs.version }}
       BUILD: ${{ needs.versions.outputs.build }}
