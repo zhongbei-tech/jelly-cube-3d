@@ -22,6 +22,9 @@ import {
 } from '../core/JellyLeaderboard';
 import {
     isLesson,
+    lessonDelay,
+    TURNS_PER_HINT,
+    HINTS_PER_VIDEO,
     computeStars,
     getDailyChallengeDef,
     getLevelDef,
@@ -68,6 +71,8 @@ export interface GameUIState {
     lastPlayerMoveCount: number;
     lesson: boolean;
     guiding: boolean;
+    correction: boolean;
+    turnsLeft: number;
     muted: boolean;
     toast: string;
 }
@@ -100,13 +105,22 @@ export class JellyGameController extends Component {
     private _guide: JellyMove | null = null;
     private _homeTime = 0;
     private _adPending = false;
+    private _turnsLeft = 0;
+    private _lessonWait = 0;
+
+    private _planLesson(): void {
+        if (!this.lesson || this._solved || this._autoSolving) return;
+        this._lessonWait = this._cube.correction() ? 0 : lessonDelay(this._currentLevel.id, this._cube.playerMoveCount);
+        if (!this._lessonWait) this._showGuide();
+    }
 
     private get lesson(): boolean {
         return this._playMode === 'level' && isLesson(this._currentLevel.id);
     }
 
     private _showGuide(): void {
-        this._guide = this._cube.hintNextMove();
+        this._lessonWait = 0;
+        this._guide = this._cube.correction() ?? this._cube.hintNextMove();
         if (this._guide) this.cubeView?.playHintMotion(this._guide);
     }
 
@@ -188,6 +202,14 @@ export class JellyGameController extends Component {
     }
 
     update(dt: number): void {
+        if (this._lessonWait > 0 && !this.uiBlocking && !this._drag && !this.rotateMode &&
+            !this._paused && !this._solved && !this._onHome && !this._autoSolving) {
+            this._lessonWait -= dt;
+            if (this._lessonWait <= 0) {
+                this._showGuide();
+                this._emit();
+            }
+        }
         if (this._onHome && !this._orbiting && this.cameraRig) {
             this._homeTime += dt;
             this.cameraRig.orbitBy(dt * 12 * Math.cos(this._homeTime * 0.8), 0);
@@ -233,6 +255,8 @@ export class JellyGameController extends Component {
             lastPlayerMoveCount: this._lastPlayerMoves.length,
             lesson: this.lesson,
             guiding: this._guide !== null,
+            correction: !this._solved && !this._autoSolving && !!this._cube.correction(),
+            turnsLeft: this._turnsLeft,
             muted: this._save.muted,
             toast: this._toast,
         };
@@ -257,6 +281,7 @@ export class JellyGameController extends Component {
     }
 
     private _resetTimer(): void {
+        this._turnsLeft = this._lessonWait = 0;
         this._guide = null;
         this.rotateMode = false;
         this._drag = null;
@@ -296,7 +321,7 @@ export class JellyGameController extends Component {
 
         this.cubeView?.bindCube(this._cube);
         this.cameraRig?.resetView(this._currentLevel.cubeSize);
-        if (this.lesson) this._showGuide();
+        this._planLesson();
         this._emit('');
     }
 
@@ -361,17 +386,19 @@ export class JellyGameController extends Component {
         this._emit();
     }
 
-    undoMove(): void {
+    undoMove(residual?: number): void {
         if (this._solved || this._autoSolving || this._replaying) return;
+        const wasCorrecting = !!this._cube.correction() && !!this._guide;
         const inv = this._cube.undo();
         if (!inv) {
             this._emit('Nothing to undo');
             return;
         }
         this.cubeView?.syncImmediate();
-        this.cubeView?.animateMove(inv, -inv.quarterTurns * 90, 0);
+        this.cubeView?.animateMove(inv, residual ?? -inv.quarterTurns * 90, 0);
         this._guide = null;
-        if (this.lesson) this._showGuide();
+        if (this.lesson) this._planLesson();
+        else if (this._turnsLeft || (wasCorrecting && this._cube.correction())) this._showGuide();
         JellyAudio.playSnap(-1);
         PlatformBridge.vibrate('light', this._save.haptics);
         this._emit();
@@ -386,8 +413,9 @@ export class JellyGameController extends Component {
 
     triggerHint(): void {
         if (this._solved || this._autoSolving || this._adPending || !this._cube.hintNextMove()) return;
-        if (!this.lesson && !this._guide) {
+        if (!this.lesson && !this._guide && !this._cube.correction() && !this._turnsLeft) {
             if (!this._save.hints) return;
+            this._turnsLeft = TURNS_PER_HINT;
             this._save.hints--;
             persistSaveData(this._save);
         }
@@ -402,9 +430,9 @@ export class JellyGameController extends Component {
         try {
             const earned = await PlatformBridge.showRewardedAd('hint');
             if (earned) {
-                this._save.hints += 5;
+                this._save.hints += HINTS_PER_VIDEO;
                 persistSaveData(this._save);
-                this._emit('5 hints added');
+                this._emit(`${HINTS_PER_VIDEO} hints added`);
             } else this._emit('No reward yet. Keep playing for free.');
         } catch {
             this._emit('Video unavailable. Try again later.');
@@ -418,6 +446,7 @@ export class JellyGameController extends Component {
         const cube = this._cube;
         this._guide = null;
         this.cubeView?.clearHintMotion();
+        this._turnsLeft = this._lessonWait = 0;
         this._assistedSolve = true;
         this._autoSolving = true;
         this._emit('Tutorial running (unranked)');
@@ -706,6 +735,15 @@ export class JellyGameController extends Component {
         if (this._runStartMs === null) {
             this._runStartMs = Date.now();
         }
+        const guide = this._guide;
+        const followed = guide && guide.axis === move.axis && guide.coordinates[0] === move.coordinates[0]
+            && Math.sign(guide.quarterTurns) === Math.sign(move.quarterTurns);
+        if (followed && this._cube.correction()) {
+            // A guided correction should leave the same score as tapping Undo.
+            this.undoMove(residualAngleDeg);
+            return;
+        }
+        if (followed && this._turnsLeft) this._turnsLeft--;
         this._guide = null;
         this._cube.applyMove(move, true);
         this.cubeView?.syncImmediate();
@@ -720,7 +758,10 @@ export class JellyGameController extends Component {
         if (this._cube.matchesGoal(goal)) {
             this._onGoalReached();
         } else {
-            if (this.lesson && !this._autoSolving) this._showGuide();
+            if (!this._autoSolving) {
+                if (this.lesson) this._planLesson();
+                else if (this._turnsLeft || (guide && this._cube.correction())) this._showGuide();
+            }
             this._emit('');
         }
     }

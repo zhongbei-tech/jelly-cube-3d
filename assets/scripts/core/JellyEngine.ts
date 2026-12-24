@@ -288,6 +288,17 @@ export class JellyCube {
         return inv;
     }
 
+    /** An inverse of the last player swipe is recovery, not a paid hint.
+     * A half turn after a wrong-way swipe also takes one undo to recover. */
+    correction(): JellyMove | null {
+        const last = this._undoStack[this._undoStack.length - 1];
+        const hint = this.hintNextMove();
+        if (!last || !hint || last.axis !== hint.axis || last.coordinates.length !== 1 ||
+            hint.coordinates.length !== 1 || last.coordinates[0] !== hint.coordinates[0]) return null;
+        if (Math.abs(hint.quarterTurns) !== 2 && hint.quarterTurns !== -last.quarterTurns) return null;
+        return invertMove(last);
+    }
+
     /** Returns the next inverse move toward the solved state. */
     hintNextMove(): JellyMove | null {
         if (this._solutionStack.length === 0) return null;

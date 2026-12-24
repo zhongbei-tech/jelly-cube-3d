@@ -20,7 +20,7 @@ import {
     formatDurationMs,
     getRecommendedChallenge,
 } from '../core/JellyLeaderboard';
-import { computeStars, goalText, TOTAL_LEVELS } from '../core/JellyLevels';
+import { computeStars, goalText, HINTS_PER_VIDEO, TOTAL_LEVELS } from '../core/JellyLevels';
 import { GameUIState, JellyGameController } from './JellyGameController';
 import { PlatformBridge } from '../platform/PlatformBridge';
 import { trace } from '../platform/JellyTrace';
@@ -670,7 +670,7 @@ export class JellyHUD extends Component {
             hex(C.white),
             15,
             () => {
-                if (this._state?.lesson || this._state?.guiding || (this._state?.hints ?? 0) > 0) {
+                if (this._state?.lesson || this._state?.correction || this._state?.guiding || (this._state?.hints ?? 0) > 0) {
                     this.controller?.triggerHint();
                 } else {
                     this._open('hint');
@@ -724,7 +724,10 @@ export class JellyHUD extends Component {
         this._homeDaily.string = s.dailyDoneToday ? 'Daily Done' : 'Daily Puzzle';
         this._goalLabel.string = s.solved ? (s.replaying ? 'Your replay' : 'Solved!') : goalText(s.level?.goal ?? 'solved');
         this._instruction.string = this._rotateOn ? 'Drag to look around · Tap rotate to play'
+            : s.guiding && s.correction ? 'Swipe back or tap Undo · Free'
+            : s.guiding && s.turnsLeft ? `Follow the light · Step ${3 - s.turnsLeft} of 2`
             : s.guiding ? 'Follow the light with your finger'
+            : s.lesson ? (s.level?.id === 2 ? 'Which column will match the colors?' : 'Try a turn or tap Guide for help')
             : s.playMode === 'level' && s.level ? `Earn 3 stars in ${s.level.parMoves} ${s.level.parMoves === 1 ? 'move' : 'moves'}`
             : 'Swipe a row or column to turn it';
         if (!s.guiding || s.solved) this._guideNode.active = false;
@@ -740,7 +743,7 @@ export class JellyHUD extends Component {
         }
         this._setSubLabel(s, formatDurationMs(s.elapsedMs));
         if (this._hintBtnLabel) {
-            this._hintBtnLabel.string = s.lesson ? 'Guide' : s.hints > 0 ? `Hint (${s.hints})` : 'Hints';
+            this._hintBtnLabel.string = s.lesson ? 'Guide' : s.correction ? 'Fix free' : s.turnsLeft ? 'Guide' : s.hints > 0 ? `Hint (${s.hints})` : 'Hints';
         }
         const showingShowcase = !s.onHome && (this._winShowcaseActive || s.replaying);
         if (this._bottomDock) this._bottomDock.active = !showingShowcase && !s.solved;
@@ -1117,8 +1120,8 @@ export class JellyHUD extends Component {
 
     private _buildHint(): void {
         this._mbTitle('More hints');
-        this._mbText('Each hint shows one move. You can also undo or try a free demo.', 15, C.ink2, 62);
-        this._mbButton('Watch video ad for 5 hints', 'gold', () => {
+        this._mbText('Each hint guides up to two turns. Undo and demos are free.', 15, C.ink2, 62);
+        this._mbButton(`Watch video ad for ${HINTS_PER_VIDEO} hints`, 'gold', () => {
             this._close();
             void this.controller?.refillHints();
         });
@@ -1129,7 +1132,7 @@ export class JellyHUD extends Component {
         this._mbTitle('How to play');
         this._mbText(goalText(this._state?.level?.goal ?? 'solved'), 16, C.purple, 38);
         this._mbText('Swipe a row or column to turn it. Tap the rotate button to look around, then tap again to resume.', 15, C.ink2, 84);
-        this._mbText('The free demo solves this puzzle for you. It earns no stars or race time.', 14, C.ink2, 60);
+        this._mbText('Hints guide two turns. Fix free helps you retrace a move. The demo earns no stars or race time.', 14, C.ink2, 76);
         this._mbButton('Keep playing', 'primary', () => this._close());
         this._mbButton('Watch free demo', 'secondary', () => {
             this._close();

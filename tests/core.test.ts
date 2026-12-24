@@ -10,6 +10,9 @@ import {
     computeStars,
     getDailyChallengeDef,
     isLesson,
+    lessonDelay,
+    HINTS_PER_VIDEO,
+    TURNS_PER_HINT,
     goalText,
     getLevelDef,
     setupCubeForLevel,
@@ -120,6 +123,29 @@ for (let id=1; id<=3; id++) {
     assert.ok(cube.isSolved());
 }
 assert.equal(new Set([1,11,12,16].map(id => goalText(getLevelDef(id).goal))).size, 4);
+
+assert.deepEqual([lessonDelay(1,0),lessonDelay(2,0),lessonDelay(2,1),lessonDelay(3,0)], [0,0,3,5]);
+assert.equal(HINTS_PER_VIDEO*TURNS_PER_HINT,10);
+let recoveries = 0;
+for (let id=4; id<=TOTAL_LEVELS; id++) {
+    const level = getLevelDef(id);
+    const cube = new JellyCube(level.cubeSize);
+    for (let axis=0;axis<3;axis++) for (let c=1-cube.size;c<cube.size;c+=2) for (const q of [-1,1]) {
+        setupCubeForLevel(cube,level);
+        const first = cube.hintNextMove()!;
+        assert.equal(cube.correction(), null);
+        if (first.axis===axis && first.coordinates[0]===c && first.quarterTurns===q) continue;
+        cube.applyMove({axis,coordinates:[c],quarterTurns:q});
+        if (cube.matchesGoal(level.goal)) continue;
+        const fix=cube.correction();
+        assert.ok(fix);
+        assert.deepEqual(cube.undo(), fix);
+        assert.equal(cube.playerMoveCount,0);
+        assert.deepEqual(cube.hintNextMove(),first);
+        recoveries++;
+    }
+}
+assert.equal(recoveries,488);
 
 // 6. The six colors must remain distinct on every face.
 assert.equal(new Set(FACE_COLORS).size, 6);

@@ -182,3 +182,12 @@ export function goalText(goal: PatternGoal): string {
         default: return 'One color on each face';
     }
 }
+
+/** Guide immediately, then give the learner time to predict each turn. */
+export function lessonDelay(id: number, moves: number): number {
+    if (id === 1 || (id === 2 && moves === 0)) return 0;
+    return id === 2 ? 3 : 5;
+}
+
+export const TURNS_PER_HINT = 2;
+export const HINTS_PER_VIDEO = 5;
