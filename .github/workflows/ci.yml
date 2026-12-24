@@ -25,3 +25,4 @@ jobs:
       - run: npm ci
       - name: TypeScript check & core tests
         run: npm test
+      - run: python3 tests/release_privacy.py

@@ -7,6 +7,10 @@ on:
       - 'cocos-v*'
   workflow_dispatch:
     inputs:
+      ios_only:
+        description: Retry iOS without building or uploading Android
+        type: boolean
+        default: false
       dry_run:
         description: Build debug/unsigned packages without signing or store upload
         type: boolean
@@ -49,6 +53,7 @@ jobs:
           echo "build=$build" >> "$GITHUB_OUTPUT"
 
   android:
+    if: ${{ !inputs.ios_only }}
     name: Android AAB -> Play internal
     needs: versions
     runs-on: macos-latest
