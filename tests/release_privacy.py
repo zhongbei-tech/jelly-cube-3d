@@ -9,7 +9,7 @@ android=read('native/android/AdMobBridge.java')
 hud=read('assets/scripts/ui/JellyHUD.ts')
 controller=read('assets/scripts/ui/JellyGameController.ts')
 for stale in ('requestTrackingAuthorization','NSUserTrackingUsageDescription','InterstitialAd','BannerView','FirebaseAnalytics'):
-    assert stale not in ios+android+read('tools/build_ios.sh')+read('tools/build_android.sh'),stale
+    assert stale not in ios+android+read('native/ios/Info.plist.admob.snippet.xml')+read('tools/build_ios.sh')+read('tools/build_android.sh'),stale
 for flag in ('GADAgeRestrictedTreatmentChild','GADMaxAdContentRatingGeneral','GADPublisherPrivacyPersonalizationStateDisabled','tagForUnderAgeOfConsent = YES'):
     assert flag in ios
 for flag in ('TAG_FOR_CHILD_DIRECTED_TREATMENT_TRUE','MAX_AD_CONTENT_RATING_G','setTagForUnderAgeOfConsent(true)','"npa", "1"'):
