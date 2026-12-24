@@ -301,9 +301,17 @@ jobs:
           restore-keys: |
             ccache-ios-${{ runner.os }}-
 
-      - name: Set up ccache
+      - name: Set up iOS compiler cache if available
         run: |
-          command -v ccache >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install ccache
+          # Intel Homebrew may build ccache and its dependencies from source.
+          # build_ios.sh falls back to Apple's compiler without the wrapper.
+          if ! command -v ccache >/dev/null 2>&1; then
+            if [[ "$RUNNER_ARCH" == X64 ]]; then
+              echo "Using Xcode directly on Intel"
+              exit 0
+            fi
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install --force-bottle ccache || exit 0
+          fi
           ccache --set-config=max_size=1.5G
           ccache --set-config=compression=true
           ccache --set-config=base_dir="$GITHUB_WORKSPACE"
