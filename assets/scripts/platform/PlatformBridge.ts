@@ -1,8 +1,7 @@
-// Jelly Cube 3D — Cross-Platform Bridge for AdMob, IAP, and Haptics
+// Jelly Cube 3D — Cross-Platform Bridge for rewarded video and haptics
 // Supports: iOS / Android (native.reflection), WeChat Mini-Game (wx), Web fallback.
 
 import { native, sys } from 'cc';
-import { AnalyticsService } from './AnalyticsService';
 
 export type AdPlacement = 'hint' | 'double_reward' | 'skin_trial' | 'level_complete';
 
@@ -45,48 +44,9 @@ class PlatformBridgeImpl {
                 await new Promise((r) => setTimeout(r, 350));
                 earned = true;
             }
-            if (earned) {
-                AnalyticsService.logEvent('ad_rewarded_complete', { placement });
-            } else {
-                AnalyticsService.logEvent('ad_rewarded_dismissed', { placement });
-            }
             return earned;
         } finally {
             this._adBusy = false;
-        }
-    }
-
-    /** Shows an Interstitial Ad between levels (respects frequency cap on native). */
-    showInterstitialAd(placement: AdPlacement): void {
-        if (sys.isNative && sys.os === sys.OS.IOS) {
-            native.reflection.callStaticMethod('AdMobBridge', 'showInterstitialAd:', placement);
-            return;
-        }
-        if (sys.isNative && sys.os === sys.OS.ANDROID) {
-            native.reflection.callStaticMethod(
-                'com/jellycube3d/bridge/AdMobBridge',
-                'showInterstitialAd',
-                '(Ljava/lang/String;)V',
-                placement,
-            );
-        }
-    }
-
-    /** Controls bottom Banner visibility (hidden during active 3D drag). */
-    setBannerVisible(visible: boolean): void {
-        if (sys.isNative && sys.os === sys.OS.IOS) {
-            native.reflection.callStaticMethod(
-                'AdMobBridge',
-                'setBannerVisible:',
-                visible ? '1' : '0',
-            );
-        } else if (sys.isNative && sys.os === sys.OS.ANDROID) {
-            native.reflection.callStaticMethod(
-                'com/jellycube3d/bridge/AdMobBridge',
-                'setBannerVisible',
-                '(Z)V',
-                visible,
-            );
         }
     }
 
@@ -157,6 +117,14 @@ class PlatformBridgeImpl {
 
     /** Native / WeChat / Web share sheet. */
     async shareGame(title: string, text: string): Promise<boolean> {
+        if (sys.isNative && sys.os === sys.OS.IOS) {
+            native.reflection.callStaticMethod('AdMobBridge', 'share:', text);
+            return true;
+        }
+        if (sys.isNative && sys.os === sys.OS.ANDROID) {
+            native.reflection.callStaticMethod('com/jellycube3d/bridge/AdMobBridge', 'share', '(Ljava/lang/String;)V', text);
+            return true;
+        }
         if (this.isWeChat) {
             const wxAny = (globalThis as Record<string, unknown>)['wx'] as
                 | { shareAppMessage?: (opts: { title: string }) => void }
@@ -178,7 +146,7 @@ class PlatformBridgeImpl {
     /** Opens App Store / Google Play review prompt on native. */
     openStoreReview(): void {
         if (sys.isNative && sys.os === sys.OS.IOS) {
-            native.reflection.callStaticMethod('AdMobBridge', 'requestReview:', '');
+            sys.openURL('https://apps.apple.com/app/id6829958415?action=write-review');
         } else if (sys.isNative && sys.os === sys.OS.ANDROID) {
             native.reflection.callStaticMethod(
                 'com/jellycube3d/bridge/AdMobBridge',

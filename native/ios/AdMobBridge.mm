@@ -3,44 +3,32 @@
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
-#import <StoreKit/StoreKit.h>
-#import <AppTrackingTransparency/AppTrackingTransparency.h>
+#import <TargetConditionals.h>
 #import <GoogleMobileAds/GoogleMobileAds.h>
 #import <UserMessagingPlatform/UserMessagingPlatform.h>
-#import <FirebaseCore/FirebaseCore.h>
-#import <FirebaseAnalytics/FirebaseAnalytics.h>
-#import <FirebaseCrashlytics/FirebaseCrashlytics.h>
 #include "cocos/bindings/jswrapper/SeApi.h"
 #include "cocos/application/ApplicationManager.h"
 #include <string>
 
+#if DEBUG || TARGET_OS_SIMULATOR
+static NSString *const kIosRewardedUnitId = @"ca-app-pub-3940256099942544/1712485313";
+#else
 static NSString *const kIosRewardedUnitId = @"ca-app-pub-2271052258925299/2302936450";
-static NSString *const kIosInterstitialUnitId = @"ca-app-pub-2271052258925299/7327585319";
-static NSString *const kIosBannerUnitId = @"ca-app-pub-2271052258925299/9110787308";
-static const NSTimeInterval kInterstitialCooldownSec = 60.0;
+#endif
 
 @interface AdMobBridge : NSObject <GADFullScreenContentDelegate>
 + (instancetype)shared;
 + (void)preloadAds;
 + (void)showRewardedAd:(NSString *)placement callback:(NSString *)cbName;
-+ (void)showInterstitialAd:(NSString *)placement;
-+ (void)setBannerVisible:(NSString *)visibleFlag;
 + (void)showPrivacyOptions;
 + (BOOL)isPrivacyOptionsRequired;
-+ (void)requestReview:(NSString *)unused;
-+ (void)requestTrackingAuthorizationIfNeeded;
 + (void)loadAds;
-+ (void)logAnalyticsEvent:(NSString *)eventName paramsJson:(NSString *)paramsJson;
-+ (void)recordError:(NSString *)domain message:(NSString *)message;
++ (void)share:(NSString *)message;
 @end
 
 @implementation AdMobBridge {
     GADRewardedAd *_rewardedAd;
     BOOL _rewardedLoading;
-    GADInterstitialAd *_interstitialAd;
-    BOOL _interstitialLoading;
-    NSTimeInterval _lastInterstitialTime;
-    GADBannerView *_bannerView;
     NSString *_pendingRewardCb;
     BOOL _rewardEarned;
     BOOL _consentFlowStarted;
@@ -93,28 +81,30 @@ static const NSTimeInterval kInterstitialCooldownSec = 60.0;
 }
 
 + (void)preloadAds {
-    if ([FIRApp defaultApp] == nil &&
-        [[NSBundle mainBundle] pathForResource:@"GoogleService-Info" ofType:@"plist"] != nil) {
-        [FIRApp configure];
-    }
     AdMobBridge *s = [self shared];
     if (!s->_consentFlowStarted) {
         s->_consentFlowStarted = YES;
         dispatch_async(dispatch_get_main_queue(), ^{
+            GADRequestConfiguration *config = GADMobileAds.sharedInstance.requestConfiguration;
+            config.ageRestrictedTreatment = GADAgeRestrictedTreatmentChild;
+            config.maxAdContentRating = GADMaxAdContentRatingGeneral;
+            config.publisherPrivacyPersonalizationState = GADPublisherPrivacyPersonalizationStateDisabled;
+            config.coarseLocationCollectionEnabled = NO;
             UMPRequestParameters *parameters = [[UMPRequestParameters alloc] init];
+            parameters.tagForUnderAgeOfConsent = YES;
             [UMPConsentInformation.sharedInstance
                 requestConsentInfoUpdateWithParameters:parameters
                                      completionHandler:^(NSError *requestError) {
                 if (requestError) {
                     if (UMPConsentInformation.sharedInstance.canRequestAds) {
-                        [self requestTrackingAuthorizationIfNeeded];
+                        [self preloadAds];
                     }
                     return;
                 }
                 [UMPConsentForm loadAndPresentIfRequiredFromViewController:nil
                     completionHandler:^(NSError *formError) {
                         if (UMPConsentInformation.sharedInstance.canRequestAds) {
-                            [self requestTrackingAuthorizationIfNeeded];
+                            [self preloadAds];
                         }
                     }];
             }];
@@ -131,26 +121,6 @@ static const NSTimeInterval kInterstitialCooldownSec = 60.0;
         return;
     }
     [self loadAds];
-}
-
-+ (void)requestTrackingAuthorizationIfNeeded {
-    if (@available(iOS 14, *)) {
-        NSString *usageDesc = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"NSUserTrackingUsageDescription"];
-        if (usageDesc.length > 0 &&
-            ATTrackingManager.trackingAuthorizationStatus == ATTrackingManagerAuthorizationStatusNotDetermined) {
-            if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
-                [ATTrackingManager requestTrackingAuthorizationWithCompletionHandler:^(ATTrackingManagerAuthorizationStatus status) {
-                    dispatch_async(dispatch_get_main_queue(), ^{ [self preloadAds]; });
-                }];
-            } else {
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    [self requestTrackingAuthorizationIfNeeded];
-                });
-            }
-            return;
-        }
-    }
-    [self preloadAds];
 }
 
 + (void)loadAds {
@@ -170,18 +140,6 @@ static const NSTimeInterval kInterstitialCooldownSec = 60.0;
         }];
     }
 
-    if (!s->_interstitialAd && !s->_interstitialLoading) {
-        s->_interstitialLoading = YES;
-        [GADInterstitialAd loadWithAdUnitID:kIosInterstitialUnitId
-                                    request:[GADRequest request]
-                          completionHandler:^(GADInterstitialAd *ad, NSError *error) {
-            s->_interstitialLoading = NO;
-            if (!error && ad) {
-                ad.fullScreenContentDelegate = s;
-                s->_interstitialAd = ad;
-            }
-        }];
-    }
 }
 
 + (void)showPrivacyOptions {
@@ -193,8 +151,6 @@ static const NSTimeInterval kInterstitialCooldownSec = 60.0;
                 AdMobBridge *s = [self shared];
                 if (!UMPConsentInformation.sharedInstance.canRequestAds) {
                     s->_rewardedAd = nil;
-                    s->_interstitialAd = nil;
-                    s->_bannerView.hidden = YES;
                 } else {
                     [self preloadAds];
                 }
@@ -231,25 +187,6 @@ static const NSTimeInterval kInterstitialCooldownSec = 60.0;
     });
 }
 
-+ (void)showInterstitialAd:(NSString *)placement {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        AdMobBridge *s = [self shared];
-        if (!UMPConsentInformation.sharedInstance.canRequestAds) return;
-        NSTimeInterval now = CACurrentMediaTime();
-        if (now - s->_lastInterstitialTime < kInterstitialCooldownSec) {
-            return;
-        }
-        if (s->_interstitialAd) {
-            GADInterstitialAd *ad = s->_interstitialAd;
-            s->_interstitialAd = nil;
-            s->_lastInterstitialTime = now;
-            [ad presentFromRootViewController:[self rootVC]];
-        } else {
-            [self preloadAds];
-        }
-    });
-}
-
 #pragma mark - GADFullScreenContentDelegate
 
 - (void)adDidDismissFullScreenContent:(id<GADFullScreenPresentingAd>)ad {
@@ -273,60 +210,16 @@ static const NSTimeInterval kInterstitialCooldownSec = 60.0;
     [AdMobBridge preloadAds];
 }
 
-+ (void)setBannerVisible:(NSString *)visibleFlag {
-    BOOL show = [visibleFlag isEqualToString:@"1"];
-    if (show && !UMPConsentInformation.sharedInstance.canRequestAds) return;
++ (void)share:(NSString *)message {
     dispatch_async(dispatch_get_main_queue(), ^{
-        AdMobBridge *s = [self shared];
-        if (!s->_bannerView && show) {
-            UIViewController *vc = [self rootVC];
-            s->_bannerView = [[GADBannerView alloc] initWithAdSize:GADAdSizeBanner];
-            s->_bannerView.adUnitID = kIosBannerUnitId;
-            s->_bannerView.rootViewController = vc;
-            s->_bannerView.translatesAutoresizingMaskIntoConstraints = NO;
-            [vc.view addSubview:s->_bannerView];
-            [NSLayoutConstraint activateConstraints:@[
-                [s->_bannerView.centerXAnchor constraintEqualToAnchor:vc.view.centerXAnchor],
-                [s->_bannerView.bottomAnchor constraintEqualToAnchor:vc.view.safeAreaLayoutGuide.bottomAnchor]
-            ]];
-            [s->_bannerView loadRequest:[GADRequest request]];
-        }
-        if (s->_bannerView) s->_bannerView.hidden = !show;
+        UIViewController *vc = [self rootVC];
+        if (!vc) return;
+        NSURL *url = [NSURL URLWithString:@"https://apps.apple.com/app/id6829958415"];
+        UIActivityViewController *sheet = [[UIActivityViewController alloc]
+            initWithActivityItems:@[message, url] applicationActivities:nil];
+        sheet.popoverPresentationController.sourceView = vc.view;
+        sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(vc.view.bounds), CGRectGetMidY(vc.view.bounds), 1, 1);
+        [vc presentViewController:sheet animated:YES completion:nil];
     });
 }
-
-+ (void)requestReview:(NSString *)unused {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (@available(iOS 14.0, *)) {
-            UIWindowScene *scene = (UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject;
-            if (scene) [SKStoreReviewController requestReviewInScene:scene];
-        } else {
-            [SKStoreReviewController requestReview];
-        }
-    });
-}
-
-+ (void)logAnalyticsEvent:(NSString *)eventName paramsJson:(NSString *)paramsJson {
-    if ([FIRApp defaultApp] == nil || eventName.length == 0) return;
-    NSDictionary *dict = nil;
-    if (paramsJson.length > 0) {
-        NSData *data = [paramsJson dataUsingEncoding:NSUTF8StringEncoding];
-        id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-        if ([obj isKindOfClass:[NSDictionary class]]) {
-            dict = (NSDictionary *)obj;
-        }
-    }
-    [FIRAnalytics logEventWithName:eventName parameters:dict];
-}
-
-+ (void)recordError:(NSString *)domain message:(NSString *)message {
-    if ([FIRApp defaultApp] == nil) return;
-    NSString *errDomain = domain.length > 0 ? domain : @"JellyCube3D";
-    NSString *errMsg = message.length > 0 ? message : @"Unknown error";
-    NSError *err = [NSError errorWithDomain:errDomain
-                                       code:1
-                                   userInfo:@{NSLocalizedDescriptionKey: errMsg}];
-    [[FIRCrashlytics crashlytics] recordError:err];
-}
-
 @end

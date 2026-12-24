@@ -11,7 +11,7 @@
 # Haptics bridges into it, hooks [AdMobBridge preloadAds] into AppDelegate,
 # and rebuilds once so the new sources are globbed into the project.
 # GoogleMobileAds is pulled in via CocoaPods, the archived Info.plist gets
-# the GADApplicationIdentifier / ATT strings / portrait orientation, and
+# the GADApplicationIdentifier / portrait orientation, and
 # -exportArchive re-signs with the distribution identity. Finally
 # tools/ios/PrivacyInfo.xcprivacy is injected into the .app and re-signed.
 #
@@ -211,45 +211,13 @@ PY
 	echo "CMakeLists: AdMobBridge compiled with ARC"
 fi
 
-if [[ -f "$CML" ]] && ! grep -q "AppTrackingTransparency" "$CML"; then
-	python3 - "$CML" <<'PY'
-import sys
-p = sys.argv[1]
-src = open(p).read()
-anchor = 'cc_ios_after_target(${EXECUTABLE_NAME})'
-add = (anchor + "\n\nif(IOS)\n"
-       "    target_link_libraries(${EXECUTABLE_NAME} \"-framework AppTrackingTransparency\")\nendif()\n")
-open(p, 'w').write(src.replace(anchor, add, 1))
-PY
-	echo "CMakeLists: ATT framework linked"
-fi
 # Always refresh the bridge sources from native/ios. Gating this copy on
 # "file missing" is what let 2.0.0 ship a stale AdMobBridge (ATT still called,
 # Info.plist had no usage string) even after native/ios was fixed.
-echo "== inject AdMob/Haptics/Firebase bridges into native/engine/ios"
+echo "== inject AdMob/Haptics bridges into native/engine/ios"
 cp "$ROOT/native/ios/AdMobBridge.mm" "$ROOT/native/ios/HapticsBridge.mm" \
 	"$ROOT/native/ios/AppDelegate.mm" "$ROOT/native/ios/SceneDelegate.mm" "$TEMPLATE_IOS/"
 
-if [[ -f "$ROOT/firebase/GoogleService-Info.plist" ]]; then
-	cp "$ROOT/firebase/GoogleService-Info.plist" "$TEMPLATE_IOS/GoogleService-Info.plist"
-	if [[ -f "$CML" ]] && ! grep -q "GoogleService-Info.plist" "$CML"; then
-		python3 - "$CML" <<'PY'
-import sys
-p = sys.argv[1]
-src = open(p).read()
-anchor = "add_executable(${EXECUTABLE_NAME} ${CC_ALL_SOURCES})"
-add = (
-    'list(APPEND CC_ALL_SOURCES ${CC_PROJECT_DIR}/GoogleService-Info.plist)\n'
-    'set_source_files_properties(${CC_PROJECT_DIR}/GoogleService-Info.plist '
-    'PROPERTIES MACOSX_PACKAGE_LOCATION Resources)\n\n' + anchor
-)
-if anchor not in src:
-    raise SystemExit("add_executable not found in " + p)
-open(p, "w").write(src.replace(anchor, add, 1))
-PY
-		echo "CMakeLists: GoogleService-Info.plist bundled as Resource"
-	fi
-fi
 
 # Class declarations so AppDelegate.mm can call the bridges. Signatures must
 # match AdMobBridge.mm exactly.
@@ -261,13 +229,9 @@ cat > "$TEMPLATE_IOS/AdMobBridge.h" <<'H'
 + (NSString *)launchValue:(NSString *)key;
 + (void)preloadAds;
 + (void)showRewardedAd:(NSString *)placement callback:(NSString *)cbName;
-+ (void)showInterstitialAd:(NSString *)placement;
-+ (void)setBannerVisible:(NSString *)visibleFlag;
 + (void)showPrivacyOptions;
 + (BOOL)isPrivacyOptionsRequired;
-+ (void)requestReview:(NSString *)unused;
-+ (void)logAnalyticsEvent:(NSString *)eventName paramsJson:(NSString *)paramsJson;
-+ (void)recordError:(NSString *)domain message:(NSString *)message;
++ (void)share:(NSString *)message;
 @end
 H
 
@@ -347,7 +311,6 @@ if [[ -f "$TEMPLATE_IOS/Info.plist" ]]; then
 	plist_set "$TEMPLATE_IOS/Info.plist" CFBundleDisplayName "$DISPLAY_NAME"
 	plist_set "$TEMPLATE_IOS/Info.plist" CFBundleName "$DISPLAY_NAME"
 	plist_set "$TEMPLATE_IOS/Info.plist" GADApplicationIdentifier "$ADMOB_APP_ID"
-	plist_set "$TEMPLATE_IOS/Info.plist" NSUserTrackingUsageDescription "This identifier will be used to deliver personalized ads to you."
 	apply_scene_manifest "$TEMPLATE_IOS/Info.plist"
 	apply_portrait_fullscreen "$TEMPLATE_IOS/Info.plist"
 fi
@@ -376,14 +339,13 @@ if [[ "$STAGE" == "xcode" ]]; then
 	exit 0
 fi
 
-echo "== CocoaPods: GoogleMobileAds + Firebase"
+echo "== CocoaPods: GoogleMobileAds + UMP"
 cat > "$PROJ_DIR/Podfile" <<PODFILE
 platform :ios, '$IOS_DEPLOYMENT_TARGET'
 use_modular_headers!
 target '$SCHEME' do
-  pod 'Google-Mobile-Ads-SDK'
-  pod 'FirebaseAnalytics'
-  pod 'FirebaseCrashlytics'
+  pod 'Google-Mobile-Ads-SDK', '13.13.0'
+  pod 'GoogleUserMessagingPlatform', '3.1.0'
 end
 PODFILE
 (cd "$PROJ_DIR" && pod install --repo-update)
@@ -491,7 +453,6 @@ pb_set GADApplicationIdentifier "$ADMOB_APP_ID"
 apply_scene_manifest "$INFO_PLIST"
 # ATT purpose string: required whenever ATTrackingManager is invoked. Missing
 # it terminates the app at launch (TCC), which is what 2.0.0 shipped.
-pb_set NSUserTrackingUsageDescription "This identifier will be used to deliver personalized ads to you."
 # Portrait only, fullscreen: rewrite the orientation array wholesale.
 /usr/libexec/PlistBuddy -c "Delete :UISupportedInterfaceOrientations" "$INFO_PLIST" 2>/dev/null || true
 /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations array" "$INFO_PLIST"
@@ -499,16 +460,6 @@ pb_set NSUserTrackingUsageDescription "This identifier will be used to deliver p
 /usr/libexec/PlistBuddy -c "Set :UIRequiresFullScreen true" "$INFO_PLIST" 2>/dev/null \
 	|| /usr/libexec/PlistBuddy -c "Add :UIRequiresFullScreen bool true" "$INFO_PLIST"
 echo "Info.plist: $INFO_PLIST"
-if [[ -f "$ROOT/firebase/GoogleService-Info.plist" ]]; then
-	cp "$ROOT/firebase/GoogleService-Info.plist" "$APP_DIR/GoogleService-Info.plist"
-	echo "Firebase: GoogleService-Info.plist ensured in $APP_DIR"
-	UPLOAD_SYMBOLS="$PROJ_DIR/Pods/FirebaseCrashlytics/upload-symbols"
-	if [[ -x "$UPLOAD_SYMBOLS" && -d "$ARCHIVE/dSYMs" ]]; then
-		echo "== Firebase Crashlytics: upload dSYMs"
-		"$UPLOAD_SYMBOLS" -gsp "$ROOT/firebase/GoogleService-Info.plist" -p ios "$ARCHIVE/dSYMs" \
-			|| echo "::warning::Crashlytics dSYM upload failed (non-fatal)"
-	fi
-fi
 
 echo "== export App Store IPA"
 cat > "$ROOT/export/ios/ExportOptions.plist" <<PLIST

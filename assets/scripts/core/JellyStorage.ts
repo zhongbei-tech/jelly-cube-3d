@@ -21,7 +21,6 @@ export interface JellySaveData {
     checkInStreak: number;
     muted: boolean;
     haptics: boolean;
-    ratedRewardClaimed?: boolean;
     bestRecords: Record<number, SizeRecord>;
     playerId: string;
     playerName: string;
@@ -47,7 +46,6 @@ export function defaultSaveData(): JellySaveData {
         checkInStreak: 0,
         muted: false,
         haptics: true,
-        ratedRewardClaimed: false,
         bestRecords: {},
         playerId: makePlayerId(),
         playerName: 'Player',

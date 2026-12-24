@@ -28,7 +28,6 @@ import {
     TOTAL_LEVELS,
 } from '../core/JellyLevels';
 import { getSkinById } from '../core/JellySkins';
-import { AnalyticsService } from '../platform/AnalyticsService';
 import {
     JellySaveData,
     loadSaveData,
@@ -109,7 +108,6 @@ export class JellyGameController extends Component {
     private _replaySeq = 0;
     private _replayIdx = 0;
     private _replayOnComplete: (() => void) | null = null;
-    private _sharedToday = false;
     private _toast = '';
     private _lastDailyRewardLabel = '';
     private _lastScrambleMoves: JellyMove[] = [];
@@ -253,11 +251,6 @@ export class JellyGameController extends Component {
         this.cubeView?.bindCube(this._cube);
         this.cubeView?.applySkin(getSkinById(this._save.activeSkin));
         this.cameraRig?.resetView(this._currentLevel.cubeSize);
-        AnalyticsService.logEvent('level_start', {
-            level_id: this._currentLevel.id,
-            cube_size: this._currentLevel.cubeSize,
-            mode: 'level',
-        });
         this._emit('');
     }
 
@@ -275,11 +268,6 @@ export class JellyGameController extends Component {
         this.cubeView?.bindCube(this._cube);
         this.cubeView?.applySkin(getSkinById(this._save.activeSkin));
         this.cameraRig?.resetView(this._currentLevel.cubeSize);
-        AnalyticsService.logEvent('level_start', {
-            level_id: 0,
-            cube_size: this._currentLevel.cubeSize,
-            mode: 'daily',
-        });
         this._emit('');
     }
 
@@ -297,11 +285,6 @@ export class JellyGameController extends Component {
         this.cubeView?.bindCube(this._cube);
         this.cubeView?.applySkin(getSkinById(this._save.activeSkin));
         this.cameraRig?.resetView(size);
-        AnalyticsService.logEvent('level_start', {
-            level_id: 0,
-            cube_size: size,
-            mode: 'challenge',
-        });
         this._emit(`${size}×${size} Speedrun ready! Twist to start`);
     }
 
@@ -319,11 +302,6 @@ export class JellyGameController extends Component {
         this.cubeView?.bindCube(this._cube);
         this.cubeView?.applySkin(getSkinById(this._save.activeSkin));
         this.cameraRig?.resetView(size);
-        AnalyticsService.logEvent('level_start', {
-            level_id: 0,
-            cube_size: size,
-            mode: 'free',
-        });
         this._emit('');
     }
 
@@ -470,29 +448,17 @@ export class JellyGameController extends Component {
         cb?.();
     }
 
-    async shareForHints(): Promise<void> {
-        const ok = await PlatformBridge.shareGame(
+    shareGame(): void {
+        void PlatformBridge.shareGame(
             'Jelly Cube 3D',
             `I reached Level ${this._save.unlockedLevel} in Jelly Cube 3D!`,
         );
-        if (ok && !this._sharedToday) {
-            this._sharedToday = true;
-            this._save.hints += 100;
-            persistSaveData(this._save);
-            JellyAudio.playSolveChord();
-            this._emit('Shared! +100 Hints');
-        }
     }
 
-    rateApp(): void {
-        PlatformBridge.openStoreReview();
-        if (!this._save.ratedRewardClaimed) {
-            this._save.ratedRewardClaimed = true;
-            this._save.hints += 100;
-            persistSaveData(this._save);
-            JellyAudio.playSolveChord();
-            this._emit('Thanks for rating! +100 Hints');
-        }
+    async postPersonalBest(size: ChallengeSize): Promise<boolean> {
+        const record = this._save.bestRecords[size];
+        if (!record) return false;
+        return submitGlobalScore(size, this._save.playerId, 'Player', record);
     }
 
     async selectOrUnlockSkin(skinId: string): Promise<boolean> {
@@ -538,7 +504,6 @@ export class JellyGameController extends Component {
 
         const hit = this.cubeView?.pickCubelet(loc.x, loc.y) ?? null;
         if (hit && !this._solved) {
-            PlatformBridge.setBannerVisible(false);
             this._drag = {
                 startScreen: new Vec2(loc.x, loc.y),
                 hit,
@@ -736,14 +701,6 @@ export class JellyGameController extends Component {
         this.cubeView?.triggerSolveBounce();
         JellyAudio.playSolveChord();
         PlatformBridge.vibrate('success', this._save.haptics);
-        AnalyticsService.logEvent('level_complete', {
-            level_id: this._playMode === 'level' ? this._currentLevel.id : 0,
-            cube_size: this._cube.size,
-            mode: this._playMode,
-            moves: this._cube.playerMoveCount,
-            elapsed_ms: this._elapsedMs,
-            assisted: this._assistedSolve,
-        });
 
         if (!this._assistedSolve) {
             if (this._playMode === 'level') {
@@ -775,7 +732,6 @@ export class JellyGameController extends Component {
                 if (!prev || this._elapsedMs < prev.timeMs) {
                     this._save.bestRecords[this._challengeSize] = rec;
                 }
-                submitGlobalScore(this._challengeSize, this._save.playerId, this._save.playerName, rec);
             }
             persistSaveData(this._save);
         }

@@ -41,7 +41,7 @@ type ModalKind =
     | 'tutorial'
     | 'menu';
 
-const PRIVACY_URL = 'https://auth.zhongbei.tech/legal/privacy?app=jellycube3d&locale=en-US';
+const SITE = 'https://jelly-cube-3d.rwecho.workers.dev';
 
 // web/style.css tokens
 const C = {
@@ -101,7 +101,6 @@ export class JellyHUD extends Component {
     private _toastLabel!: Label;
     private _toastToken = 0;
     private _lastOnHome: boolean | null = null;
-    private _bannerVisible = false;
     private _rotateBtn: { node: Node; label: Label } | null = null;
     private _rotateOn = false;
 
@@ -722,7 +721,6 @@ export class JellyHUD extends Component {
         if (this._bottomDock) this._bottomDock.active = !showingShowcase;
         if (this._skipReplayBtn) this._skipReplayBtn.active = showingShowcase;
 
-        this._syncBanner();
 
         if (s.toast && s.toast !== this._toastLabel.string) {
             this._toastLabel.string = s.toast;
@@ -782,13 +780,6 @@ export class JellyHUD extends Component {
         }, 1.8);
     }
 
-    private _syncBanner(): void {
-        // Banner ads removed (rewarded video only): keep banner permanently hidden.
-        if (this._bannerVisible) {
-            this._bannerVisible = false;
-            PlatformBridge.setBannerVisible(false);
-        }
-    }
 
     private _open(kind: ModalKind): void {
         trace(`modal:${kind}`);
@@ -805,7 +796,6 @@ export class JellyHUD extends Component {
         this._modalRoot.removeAllChildren();
         this._mb = null;
         if (this.controller) this.controller.uiBlocking = this._modal !== 'none';
-        this._syncBanner();
         if (this._modal === 'none' || !this._state) return;
 
         const u = this._u;
@@ -974,13 +964,13 @@ export class JellyHUD extends Component {
 
     private _buildMenu(): void {
         this._mbTitle('Menu');
-        this._mbButton('Share (+100 Hints)', 'primary', () => {
+        this._mbButton('Share Game', 'primary', () => {
             this._close();
-            void this.controller?.shareForHints();
+            this.controller?.shareGame();
         });
-        this._mbButton('Rate (+100 Hints)', 'secondary', () => {
+        this._mbButton('Rate Game', 'secondary', () => {
             this._close();
-            this.controller?.rateApp();
+            PlatformBridge.openStoreReview();
         });
         if (
             sys.isNative &&
@@ -991,7 +981,8 @@ export class JellyHUD extends Component {
                 PlatformBridge.showAdPrivacyOptions();
             });
         }
-        this._mbButton('Privacy & Terms', 'secondary', () => sys.openURL(PRIVACY_URL));
+        this._mbButton('Report an Ad', 'secondary', () => sys.openURL(SITE + '/support/#ads'));
+        this._mbButton('Privacy Policy', 'secondary', () => sys.openURL(SITE + '/privacy/'));
         this._mbButton('Close', 'secondary', () => this._close());
     }
 
@@ -1240,6 +1231,20 @@ export class JellyHUD extends Component {
             );
         });
 
+        if (s.bestRecords[this._lbSize]) {
+            const size = this._lbSize;
+            this._mbText('Post your best time, moves, region and game ID publicly as Player.', 12, '#664e76', 40);
+            let posting = false;
+            this._mbButton('Post My Best', 'secondary', async () => {
+                if (posting) return;
+                posting = true;
+                const ok = await this.controller?.postPersonalBest(size);
+                posting = false;
+                if (this._modal !== 'leaderboard' || this._lbSize !== size || !rowsNode.isValid) return;
+                if (ok) this._rebuildModal();
+                this._flashToast(ok ? 'Score posted' : 'Could not post. Try again later.');
+            });
+        }
         this._mbButton(`Start ${this._lbSize}×${this._lbSize} Race`, 'primary', () => {
             this._close();
             this.controller?.startChallenge(this._lbSize);
