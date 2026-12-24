@@ -1,10 +1,10 @@
 // Jelly Cube 3D — Procedural Rounded-Bevel 3D Mesh Factory (Cocos Creator 3.8.6)
 
-import { Mesh, primitives, utils } from 'cc';
+import { Mesh, utils } from 'cc';
 
 let cachedCoreMesh: Mesh | null = null;
 let cachedStickerMesh: Mesh | null = null;
-let cachedPlateMesh: Mesh | null = null;
+let cachedSkyMesh: Mesh | null = null;
 
 function createRoundedBoxMesh(
     sx: number,
@@ -102,29 +102,42 @@ function createRoundedBoxMesh(
 /** Inner translucent rounded jelly core for each cubelet. */
 export function getCubieCoreMesh(): Mesh {
     if (!cachedCoreMesh) {
-        cachedCoreMesh = createRoundedBoxMesh(0.92, 0.92, 0.92, 0.24, 4);
+        cachedCoreMesh = createRoundedBoxMesh(0.974, 0.974, 0.974, 0.32, 6);
     }
     return cachedCoreMesh;
 }
 
-/** Exterior glossy rounded flavor pad mounted on sticker faces. */
+/** One sixth of a rounded solid. The shared boundary satisfies x=z or y=z.
+ * Rotating this patch onto the neighboring face gives identical seam vertices.
+ * No overlapping perpendicular side walls, even at the eight corners. */
 export function getCubieStickerMesh(): Mesh {
-    if (!cachedStickerMesh) {
-        cachedStickerMesh = createRoundedBoxMesh(0.92, 0.92, 0.10, 0.16, 3);
+    if (cachedStickerMesh) return cachedStickerMesh;
+    const positions: number[] = [], normals: number[] = [], uvs: number[] = [], indices: number[] = [];
+    const samples = [-1, -0.91, -0.82, -0.69, 0, 0.69, 0.82, 0.91, 1];
+    const stride = samples.length;
+    for (const y of samples) for (const x of samples) {
+        const cx = Math.max(-0.69, Math.min(x, 0.69));
+        const cy = Math.max(-0.69, Math.min(y, 0.69));
+        const dx = x-cx, dy = y-cy, dz = 0.31;
+        const t = 0.155 / Math.hypot(dx, dy, dz);
+        const i = positions.length / 3;
+        positions.push(cx*0.5 + dx*t, cy*0.5 + dy*t, 0.345 + dz*t);
+        // Gently convex normals across the center of the candy.
+        normals.push(dx+0.044*x, dy+0.044*y, dz+0.044);
+        uvs.push(0.5 + 0.5*x, 0.5 - 0.5*y);
+        if (i >= stride && i % stride !== 0) {
+            indices.push(i-stride-1, i-stride, i, i-stride-1, i, i-1);
+        }
     }
+    cachedStickerMesh = utils.MeshUtils.createMesh({ positions, normals, uvs, indices });
     return cachedStickerMesh;
 }
 
-/** Ceramic dessert plate beneath the jelly cube. */
-export function getPlateMesh(): Mesh {
-    if (!cachedPlateMesh) {
-        cachedPlateMesh = utils.MeshUtils.createMesh(
-            primitives.cylinder(2.6, 2.35, 0.24, {
-                radialSegments: 48,
-                heightSegments: 1,
-                capped: true,
-            }),
-        );
-    }
-    return cachedPlateMesh;
+export function getSkyMesh(): Mesh {
+    if (!cachedSkyMesh) cachedSkyMesh = utils.MeshUtils.createMesh({
+        positions: [-1,-1,0, 1,-1,0, 1,1,0, -1,1,0],
+        normals: [0,0,1, 0,0,1, 0,0,1, 0,0,1],
+        uvs: [0,0, 1,0, 1,1, 0,1], indices: [0,1,2, 0,2,3],
+    });
+    return cachedSkyMesh;
 }

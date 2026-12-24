@@ -1,6 +1,6 @@
 // Jelly Cube 3D — Smooth 360° Unrestricted Quaternion Orbital Camera Rig
 
-import { _decorator, Camera, Component, Quat, Vec3, view, sys } from 'cc';
+import { _decorator, Camera, Component, Quat, Vec3, view } from 'cc';
 
 const { ccclass, property } = _decorator;
 
@@ -34,14 +34,12 @@ export class JellyCameraRig extends Component {
     private readonly _qDelta = new Quat();
 
     setCubeSize(size: number): void {
-        // On narrow phones (aspect ~0.46), pull back 1.30x so corners never clip horizontally.
-        // On tablets / iPad (aspect ~0.75+), bring the camera closer (~1.05x) so the 3D cube fills the screen!
         const vs = view.getVisibleSize();
         const aspect = vs.width / Math.max(1, vs.height);
-        const aspectScale = aspect >= 0.68 ? 1.04 : aspect >= 0.58 ? 1.15 : 1.3;
-        const margin = sys.isNative && sys.os === sys.OS.ANDROID && aspect < 0.58
-            ? Math.max(1, 0.51 / Math.max(0.35, aspect)) : 1;
-        this._targetDistance = (4.6 + size * 2.2) * aspectScale * margin;
+        // Fit the rotating silhouette, including on tall phones and large cubes.
+        const fit = Math.min(0.49, aspect * 0.85);
+        this._targetDistance = 2.06 * size / fit;
+        this.distance = this._targetDistance;
     }
 
     orbitBy(deltaX: number, deltaY: number): void {
@@ -64,9 +62,12 @@ export class JellyCameraRig extends Component {
         this._targetDistance = Math.max(5.5, Math.min(16, this._targetDistance + delta));
     }
 
-    resetView(size: number): void {
+    resetView(size: number, home = false): void {
         this._targetRot = makeInitialQuat();
         this.setCubeSize(size);
+        if (home) this._targetDistance *= 1.12;
+        this.distance = this._targetDistance;
+        Quat.copy(this._rot, this._targetRot);
     }
 
     update(dt: number): void {

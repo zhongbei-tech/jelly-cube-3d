@@ -1,4 +1,4 @@
-// Jelly Cube 3D — Main Cocos Game Controller (Input, Modes, Timer, Replay, Skins, & Ads)
+// Jelly Cube 3D — Main Cocos Game Controller (Input, Modes, Timer, Replay, & Ads)
 
 import {
     _decorator,
@@ -8,6 +8,7 @@ import {
     EventTouch,
     Input,
     input,
+    screen,
     Vec2,
     Vec3,
 } from 'cc';
@@ -20,6 +21,7 @@ import {
     submitGlobalScore,
 } from '../core/JellyLeaderboard';
 import {
+    isLesson,
     computeStars,
     getDailyChallengeDef,
     getLevelDef,
@@ -27,7 +29,6 @@ import {
     setupCubeForLevel,
     TOTAL_LEVELS,
 } from '../core/JellyLevels';
-import { getSkinById } from '../core/JellySkins';
 import {
     JellySaveData,
     loadSaveData,
@@ -56,8 +57,6 @@ export interface GameUIState {
     replaying: boolean;
     assistedSolve: boolean;
     hints: number;
-    activeSkinId: string;
-    unlockedSkins: string[];
     unlockedLevel: number;
     levelStars: Record<number, number>;
     bestRecords: JellySaveData['bestRecords'];
@@ -67,6 +66,8 @@ export interface GameUIState {
     playerId: string;
     playerName: string;
     lastPlayerMoveCount: number;
+    lesson: boolean;
+    guiding: boolean;
     muted: boolean;
     toast: string;
 }
@@ -96,6 +97,42 @@ export class JellyGameController extends Component {
     private _cube = new JellyCube(3);
     private _save: JellySaveData = loadSaveData();
     private _onHome = true;
+    private _guide: JellyMove | null = null;
+    private _homeTime = 0;
+    private _adPending = false;
+
+    private get lesson(): boolean {
+        return this._playMode === 'level' && isLesson(this._currentLevel.id);
+    }
+
+    private _showGuide(): void {
+        this._guide = this._cube.hintNextMove();
+        if (this._guide) this.cubeView?.playHintMotion(this._guide);
+    }
+
+    /** Use the same world-space tangent as the drag recognizer. Normalized
+     * screen coordinates stay aligned after a camera orbit or a size change. */
+    guideSwipe(): { x: number; y: number; angle: number } | null {
+        const m = this._guide, cam = this.camera;
+        if (!m || !cam || this._drag || this.rotateMode || this._orbiting) return null;
+        const v = cam.node.worldPosition;
+        const pos = [v.x, v.y, v.z];
+        const a = (m.axis + 1) % 3, b = (m.axis + 2) % 3;
+        const face = Math.abs(pos[a]) > Math.abs(pos[b]) ? a : b;
+        const p = [0, 0, 0], n = [0, 0, 0], axis = [0, 0, 0];
+        p[m.axis] = m.coordinates[0] * 0.52;
+        n[face] = Math.sign(pos[face]);
+        p[face] = n[face] * (this._cube.size * 0.52 - 0.02);
+        axis[m.axis] = Math.sign(m.quarterTurns);
+        const dir = Vec3.cross(new Vec3(), new Vec3(...axis), new Vec3(...n));
+        // Start partway across the row so the swipe has room to travel.
+        const anchor = Vec3.scaleAndAdd(new Vec3(), new Vec3(...p), dir, -0.48);
+        const from = cam.worldToScreen(anchor);
+        const to = cam.worldToScreen(Vec3.add(new Vec3(), anchor, dir));
+        const size = screen.windowSize;
+        return { x: from.x / size.width - 0.5, y: from.y / size.height - 0.5,
+            angle: Math.atan2(to.y - from.y, to.x - from.x) * 180 / Math.PI };
+    }
     private _playMode: JellyPlayMode = 'level';
     private _currentLevel: JellyLevelDef = getLevelDef(1);
     private _challengeSize: ChallengeSize = 3;
@@ -152,7 +189,8 @@ export class JellyGameController extends Component {
 
     update(dt: number): void {
         if (this._onHome && !this._orbiting && this.cameraRig) {
-            this.cameraRig.orbitBy(-dt * 45, 0);
+            this._homeTime += dt;
+            this.cameraRig.orbitBy(dt * 12 * Math.cos(this._homeTime * 0.8), 0);
         }
     }
 
@@ -184,8 +222,6 @@ export class JellyGameController extends Component {
             replaying: this._replaying,
             assistedSolve: this._assistedSolve,
             hints: this._save.hints,
-            activeSkinId: this._save.activeSkin,
-            unlockedSkins: [...this._save.unlockedSkins],
             unlockedLevel: this._save.unlockedLevel,
             levelStars: { ...this._save.levelStars },
             bestRecords: { ...this._save.bestRecords },
@@ -195,6 +231,8 @@ export class JellyGameController extends Component {
             playerId: this._save.playerId,
             playerName: this._save.playerName,
             lastPlayerMoveCount: this._lastPlayerMoves.length,
+            lesson: this.lesson,
+            guiding: this._guide !== null,
             muted: this._save.muted,
             toast: this._toast,
         };
@@ -203,6 +241,7 @@ export class JellyGameController extends Component {
     private _emit(toast?: string): void {
         if (toast !== undefined) this._toast = toast;
         const snapshot = this.getUIState();
+        this._toast = '';
         for (const fn of this._listeners) fn(snapshot);
     }
 
@@ -214,10 +253,14 @@ export class JellyGameController extends Component {
         const reward = getCheckInReward(this._save.checkInStreak);
         this._save.hints += reward.hints;
         persistSaveData(this._save);
-        this._emit(`Welcome back! ${reward.label}`);
+        this._emit();
     }
 
     private _resetTimer(): void {
+        this._guide = null;
+        this.rotateMode = false;
+        this._drag = null;
+        this._orbiting = false;
         this._runStartMs = null;
         this._elapsedMs = 0;
         this._paused = false;
@@ -226,13 +269,16 @@ export class JellyGameController extends Component {
     // --------------------------------------------------------- Navigation & Modes
     showHome(): void {
         this._onHome = true;
+        this._solved = false;
+        this._homeTime = 0;
+        this._resetTimer();
         this._autoSolving = false;
         this._replaying = false;
         this._paused = false;
         this._cube = new JellyCube(3);
+        setupCubeForLevel(this._cube, getLevelDef(18));
         this.cubeView?.bindCube(this._cube);
-        this.cubeView?.applySkin(getSkinById(this._save.activeSkin));
-        this.cameraRig?.resetView(3);
+        this.cameraRig?.resetView(3, true);
         this._emit('');
     }
 
@@ -249,8 +295,8 @@ export class JellyGameController extends Component {
         this._resetTimer();
 
         this.cubeView?.bindCube(this._cube);
-        this.cubeView?.applySkin(getSkinById(this._save.activeSkin));
         this.cameraRig?.resetView(this._currentLevel.cubeSize);
+        if (this.lesson) this._showGuide();
         this._emit('');
     }
 
@@ -266,7 +312,6 @@ export class JellyGameController extends Component {
         this._resetTimer();
 
         this.cubeView?.bindCube(this._cube);
-        this.cubeView?.applySkin(getSkinById(this._save.activeSkin));
         this.cameraRig?.resetView(this._currentLevel.cubeSize);
         this._emit('');
     }
@@ -283,7 +328,6 @@ export class JellyGameController extends Component {
         this._resetTimer();
 
         this.cubeView?.bindCube(this._cube);
-        this.cubeView?.applySkin(getSkinById(this._save.activeSkin));
         this.cameraRig?.resetView(size);
         this._emit(`${size}×${size} Speedrun ready! Twist to start`);
     }
@@ -300,7 +344,6 @@ export class JellyGameController extends Component {
         this._resetTimer();
 
         this.cubeView?.bindCube(this._cube);
-        this.cubeView?.applySkin(getSkinById(this._save.activeSkin));
         this.cameraRig?.resetView(size);
         this._emit('');
     }
@@ -327,6 +370,8 @@ export class JellyGameController extends Component {
         }
         this.cubeView?.syncImmediate();
         this.cubeView?.animateMove(inv, -inv.quarterTurns * 90, 0);
+        this._guide = null;
+        if (this.lesson) this._showGuide();
         JellyAudio.playSnap(-1);
         PlatformBridge.vibrate('light', this._save.haptics);
         this._emit();
@@ -339,44 +384,50 @@ export class JellyGameController extends Component {
         else this.startFreePlay(this._freeSize);
     }
 
-    async triggerHint(source: 'stock' | 'ad' = 'stock'): Promise<void> {
-        if (this._solved || this._autoSolving) return;
-        const hint = this._cube.hintNextMove();
-        if (!hint) return;
-        if (this.cubeView?.hasActiveHint()) {
-            this.cubeView.playHintMotion(hint);
-            JellyAudio.playPoke();
-            this._emit('Follow the highlighted slice direction');
-            return;
-        }
-        let toast = 'Follow the highlighted slice direction';
-        if (source === 'stock') {
-            if (this._save.hints <= 0) return;
-            this._save.hints -= 1;
+    triggerHint(): void {
+        if (this._solved || this._autoSolving || this._adPending || !this._cube.hintNextMove()) return;
+        if (!this.lesson && !this._guide) {
+            if (!this._save.hints) return;
+            this._save.hints--;
             persistSaveData(this._save);
-        } else {
-            const ok = await PlatformBridge.showRewardedAd('hint');
-            if (!ok) return;
-            // Rewarded video grants 5 hints: consume 1 immediately and bank 4.
-            this._save.hints += 4;
-            persistSaveData(this._save);
-            toast = '+5 Hints! Follow the highlighted slice';
         }
-        this.cubeView?.playHintMotion(hint);
-        JellyAudio.playPoke();
-        this._emit(toast);
+        this.rotateMode = false;
+        this._showGuide();
+        this._emit('');
     }
 
-    async triggerTutorial(): Promise<void> {
-        if (this._solved || this._autoSolving) return;
-        const ok = await PlatformBridge.showRewardedAd('hint');
-        if (!ok) return;
+    async refillHints(): Promise<void> {
+        if (this._adPending || this.lesson || this._autoSolving || this._solved || this._save.hints > 0) return;
+        this._adPending = true;
+        try {
+            const earned = await PlatformBridge.showRewardedAd('hint');
+            if (earned) {
+                this._save.hints += 5;
+                persistSaveData(this._save);
+                this._emit('5 hints added');
+            } else this._emit('No reward yet. Keep playing for free.');
+        } catch {
+            this._emit('Video unavailable. Try again later.');
+        } finally {
+            this._adPending = false;
+        }
+    }
+
+    triggerTutorial(): void {
+        if (this._solved || this._autoSolving || this._adPending) return;
+        const cube = this._cube;
+        this._guide = null;
+        this.cubeView?.clearHintMotion();
         this._assistedSolve = true;
         this._autoSolving = true;
         this._emit('Tutorial running (unranked)');
 
         const step = () => {
-            if (!this._autoSolving || this._solved) return;
+            if (cube !== this._cube || !this._autoSolving || this._solved) return;
+            if (this.uiBlocking) {
+                this.scheduleOnce(step, 0.2);
+                return;
+            }
             const next = this._cube.hintNextMove();
             if (!next) {
                 this._autoSolving = false;
@@ -384,10 +435,10 @@ export class JellyGameController extends Component {
             }
             this._applyCommittedMove(next, -next.quarterTurns * 90);
             if (!this._solved && this._autoSolving) {
-                this.scheduleOnce(() => step(), 0.36);
+                this.scheduleOnce(() => step(), 0.75);
             }
         };
-        this.scheduleOnce(() => step(), 0.36);
+        this.scheduleOnce(() => step(), 0.75);
     }
 
     replayLastSolve(onComplete: () => void): void {
@@ -401,7 +452,6 @@ export class JellyGameController extends Component {
             this._cube.applyPresetScramble(this._lastScrambleMoves);
         }
         this.cubeView?.bindCube(this._cube);
-        this.cubeView?.applySkin(getSkinById(this._save.activeSkin));
 
         this._replayIdx = 0;
         const total = this._lastPlayerMoves.length;
@@ -461,26 +511,6 @@ export class JellyGameController extends Component {
         return submitGlobalScore(size, this._save.playerId, 'Player', record);
     }
 
-    async selectOrUnlockSkin(skinId: string): Promise<boolean> {
-        const skin = getSkinById(skinId);
-        if (this._save.unlockedSkins.includes(skin.id)) {
-            this._save.activeSkin = skin.id;
-            persistSaveData(this._save);
-            this.cubeView?.applySkin(skin);
-            this._emit(`Equipped: ${skin.name}`);
-            return true;
-        }
-        const ok = await PlatformBridge.showRewardedAd('skin_trial');
-        if (!ok) return false;
-        this._save.unlockedSkins.push(skin.id);
-        this._save.activeSkin = skin.id;
-        persistSaveData(this._save);
-        this.cubeView?.applySkin(skin);
-        JellyAudio.playSolveChord();
-        this._emit(`Unlocked: ${skin.name}!`);
-        return true;
-    }
-
     toggleMute(): void {
         this._save.muted = !this._save.muted;
         JellyAudio.setMuted(this._save.muted);
@@ -493,8 +523,8 @@ export class JellyGameController extends Component {
         const loc = e.getLocation();
         this._lastTouch.set(loc.x, loc.y);
 
-        if (this.uiBlocking || this._autoSolving || this._replaying || this._paused) {
-            this._orbiting = true;
+        if (this.uiBlocking || this._adPending || this._autoSolving || this._replaying || this._paused) {
+            this._orbiting = false;
             return;
         }
         if (this._onHome || this.rotateMode) {
@@ -504,6 +534,7 @@ export class JellyGameController extends Component {
 
         const hit = this.cubeView?.pickCubelet(loc.x, loc.y) ?? null;
         if (hit && !this._solved) {
+            if (this._runStartMs === null) this._runStartMs = Date.now();
             this._drag = {
                 startScreen: new Vec2(loc.x, loc.y),
                 hit,
@@ -547,9 +578,9 @@ export class JellyGameController extends Component {
             const totalDx = loc.x - this._drag.startScreen.x;
             const totalDy = loc.y - this._drag.startScreen.y;
             const proj = totalDx * this._drag.screenAxisDir.x + totalDy * this._drag.screenAxisDir.y;
-            // Follow the finger without a hard cap; the committed turn is
-            // whatever quarter the gesture rounded to.
-            this._drag.angleDeg = proj * 0.48;
+            const fraction = proj / Math.min(screen.windowSize.width, screen.windowSize.height);
+            this._drag.angleDeg = Math.max(-90, Math.min(90, fraction * 540));
+            this.cubeView?.clearHintMotion();
             this.cubeView?.setInteractiveTurn(
                 this._drag.lockedAxis,
                 this._drag.lockedCoord,
@@ -566,6 +597,7 @@ export class JellyGameController extends Component {
         this._drag = null;
         this.cubeView?.clearInteractiveTurn();
 
+        if (this._guide) this.cubeView?.playHintMotion(this._guide);
         if (drag.lockedAxis < 0) return;
 
         const travelled = Math.hypot(
@@ -674,6 +706,7 @@ export class JellyGameController extends Component {
         if (this._runStartMs === null) {
             this._runStartMs = Date.now();
         }
+        this._guide = null;
         this._cube.applyMove(move, true);
         this.cubeView?.syncImmediate();
         this.cubeView?.animateMove(move, residualAngleDeg, 0);
@@ -687,7 +720,8 @@ export class JellyGameController extends Component {
         if (this._cube.matchesGoal(goal)) {
             this._onGoalReached();
         } else {
-            this._emit();
+            if (this.lesson && !this._autoSolving) this._showGuide();
+            this._emit('');
         }
     }
 

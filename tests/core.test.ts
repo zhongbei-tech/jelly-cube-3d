@@ -9,6 +9,8 @@ import {
 import {
     computeStars,
     getDailyChallengeDef,
+    isLesson,
+    goalText,
     getLevelDef,
     setupCubeForLevel,
     TOTAL_LEVELS,
@@ -19,7 +21,7 @@ import {
     getDailyStreakReward,
     getRecommendedChallenge,
 } from '../assets/scripts/core/JellyLeaderboard';
-import { getSkinById, hexToRgbNormalized, JELLY_SKINS } from '../assets/scripts/core/JellySkins';
+import { hexToRgbNormalized, FACE_COLORS } from '../assets/scripts/core/JellyPalette';
 import { defaultSaveData, loadSaveData, persistSaveData } from '../assets/scripts/core/JellyStorage';
 
 // 1. Rotation matrices stay orthogonal and have determinant 1
@@ -101,9 +103,26 @@ for (let id = 1; id <= TOTAL_LEVELS; id++) {
     assert.equal(computeStars(daily.parMoves + 6, daily), 1);
 }
 
-// 6. Skins & storage
-assert.equal(JELLY_SKINS.length, 10);
-assert.equal(getSkinById('crystal').id, 'crystal');
+// A lesson can recover after a wrong swipe, one quarter-turn at a time.
+assert.equal(isLesson(0), false);
+assert.equal(isLesson(4), false);
+for (let id=1; id<=3; id++) {
+    assert.equal(isLesson(id), true);
+    const level = getLevelDef(id);
+    const cube = new JellyCube(level.cubeSize);
+    setupCubeForLevel(cube, level);
+    const first = cube.hintNextMove()!;
+    cube.applyMove(invertMove(first), true);
+    for (let i=0; i<level.parMoves+3 && !cube.isSolved(); i++) {
+        const h = cube.hintNextMove()!;
+        cube.applyMove({...h, quarterTurns: Math.sign(h.quarterTurns)}, true);
+    }
+    assert.ok(cube.isSolved());
+}
+assert.equal(new Set([1,11,12,16].map(id => goalText(getLevelDef(id).goal))).size, 4);
+
+// 6. The six colors must remain distinct on every face.
+assert.equal(new Set(FACE_COLORS).size, 6);
 assert.deepEqual(hexToRgbNormalized('#FF0080').map((v) => Math.round(v * 255)), [255, 0, 128]);
 
 const save = defaultSaveData();

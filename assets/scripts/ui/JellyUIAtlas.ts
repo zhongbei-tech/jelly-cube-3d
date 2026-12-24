@@ -35,7 +35,6 @@ export type JellyUIFrameName =
     | 'icon_tutorial'
     | 'icon_trophy'
     | 'icon_calendar'
-    | 'icon_skin'
     | 'icon_candy'
     | 'icon_star'
     | 'icon_pause'
@@ -71,7 +70,6 @@ const FRAME_SPECS: Record<JellyUIFrameName, FrameSpec> = {
     icon_tutorial:     { x: 652, y: 540, w: 102, h: 108, insetLeft: 0,  insetRight: 0,  insetTop: 0,  insetBottom: 0 },
     icon_trophy:       { x: 772, y: 540, w: 108, h: 105, insetLeft: 0,  insetRight: 0,  insetTop: 0,  insetBottom: 0 },
     icon_calendar:     { x: 892, y: 540, w: 100, h: 108, insetLeft: 0,  insetRight: 0,  insetTop: 0,  insetBottom: 0 },
-    icon_skin:         { x: 16,  y: 684, w: 108, h: 106, insetLeft: 0,  insetRight: 0,  insetTop: 0,  insetBottom: 0 },
     icon_candy:        { x: 140, y: 684, w: 108, h: 100, insetLeft: 0,  insetRight: 0,  insetTop: 0,  insetBottom: 0 },
     icon_star:         { x: 264, y: 684, w: 108, h: 104, insetLeft: 0,  insetRight: 0,  insetTop: 0,  insetBottom: 0 },
     icon_pause:        { x: 388, y: 684, w: 93,  h: 108, insetLeft: 0,  insetRight: 0,  insetTop: 0,  insetBottom: 0 },

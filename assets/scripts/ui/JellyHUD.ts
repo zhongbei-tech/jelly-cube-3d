@@ -1,8 +1,3 @@
-// Jelly Cube 3D — Home / in-game HUD ported from the web build (web/style.css).
-// The web DOM/CSS is the design source of truth: same layout, colours, radii,
-// type scale and copy. Values below are CSS pixels; they are multiplied by
-// this._u (design units per CSS px) so the UI keeps the web proportions.
-
 import {
     _decorator,
     BlockInputEvents,
@@ -13,6 +8,8 @@ import {
     Label,
     Node,
     UITransform,
+    Vec3,
+    tween,
     view,
     sys,
 } from 'cc';
@@ -23,7 +20,7 @@ import {
     formatDurationMs,
     getRecommendedChallenge,
 } from '../core/JellyLeaderboard';
-import { computeStars, TOTAL_LEVELS } from '../core/JellyLevels';
+import { computeStars, goalText, TOTAL_LEVELS } from '../core/JellyLevels';
 import { GameUIState, JellyGameController } from './JellyGameController';
 import { PlatformBridge } from '../platform/PlatformBridge';
 import { trace } from '../platform/JellyTrace';
@@ -39,6 +36,7 @@ type ModalKind =
     | 'leaderboard'
     | 'hint'
     | 'tutorial'
+    | 'free'
     | 'menu';
 
 const SITE = 'https://jelly-cube-3d.rwecho.workers.dev';
@@ -88,7 +86,12 @@ export class JellyHUD extends Component {
     private _state: GameUIState | null = null;
     private _modal: ModalKind = 'none';
     private _lbSize: ChallengeSize = 3;
-    private _doubleClaimed = false;
+    private _guideNode!: Node;
+    private _trailTime = 0;
+    private _confetti!: Graphics;
+    private _celebrateTime = 3;
+    private _goalLabel!: Label;
+    private _instruction!: Label;
 
     private _homeRoot!: Node;
     private _gameRoot!: Node;
@@ -163,10 +166,25 @@ export class JellyHUD extends Component {
         this._unsub?.();
     }
 
-    update(): void {
+    update(dt: number): void {
+        if (this._celebrateTime < 2.2) {
+            this._celebrateTime += dt;
+            this._drawConfetti(this._celebrateTime);
+        }
         if (this._state && !this._state.onHome && !this._state.solved && this.controller) {
             const tStr = formatDurationMs(this.controller.getCurrentElapsedMs());
             this._setSubLabel(this._state, tStr);
+            const arrow = this._modal === 'none' && this._state.guiding ? this.controller.guideSwipe() : null;
+            if (!arrow) {
+                this._guideNode.active = false;
+                this._trailTime = 0;
+            } else {
+                this._guideNode.active = true;
+                this._guideNode.setPosition(arrow.x * this._w, arrow.y * this._h, 0);
+                this._guideNode.angle = arrow.angle;
+                this._trailTime = (this._trailTime + dt) % 1.65;
+                this._drawSwipe(this._trailTime);
+            }
         }
     }
 
@@ -174,10 +192,12 @@ export class JellyHUD extends Component {
         const wasSolved = this._state?.solved ?? false;
         this._state = state;
         if (!state.solved) {
+            if (this._celebrateTime < 2.2) this._confetti.clear();
+            this._celebrateTime = 3;
             this._winShowcaseToken++;
             this._winShowcaseActive = false;
         } else if (state.solved && !wasSolved) {
-            this._doubleClaimed = false;
+
             this._modal = 'none';
             this._startWinShowcase(state);
         }
@@ -187,24 +207,16 @@ export class JellyHUD extends Component {
     private _startWinShowcase(state: GameUIState): void {
         const token = ++this._winShowcaseToken;
         this._winShowcaseActive = true;
-        this._flashToast('Solved!');
+        if (!state.assistedSolve) this._celebrateTime = 0;
+        this._toastNode.active = false;
         const finish = () => {
             if (token !== this._winShowcaseToken) return;
             this._winShowcaseActive = false;
             this._modal = 'win';
             this._refreshHUD();
-            this._rebuildModal();
         };
 
-        // Let the player admire the solved cube first, then auto-replay with a Skip button.
-        if (!state.assistedSolve && state.lastPlayerMoveCount > 0) {
-            this.scheduleOnce(() => {
-                if (token !== this._winShowcaseToken || !this._winShowcaseActive) return;
-                this.controller?.replayLastSolve(finish);
-            }, 0.85);
-        } else {
-            this.scheduleOnce(finish, 0.85);
-        }
+        this.scheduleOnce(finish, 0.9);
     }
 
     private _skipWinShowcase(): void {
@@ -417,6 +429,7 @@ export class JellyHUD extends Component {
         this._toastNode.active = false;
 
         this._modalRoot = this._uNode(this.node, 'ModalRoot', this._w, this._h);
+        this._confetti = this._uNode(this.node, 'Confetti', this._w, this._h).addComponent(Graphics);
     }
 
     private _buildHome(): void {
@@ -430,70 +443,53 @@ export class JellyHUD extends Component {
         const left = -topW / 2;
         const right = topW / 2;
 
-        // top row: menu button (clean, uncluttered home header)
-        const menuBtn = this._button(
-            this._homeRoot,
-            'HomeMenu',
-            104 * u,
-            38 * u,
-            19 * u,
-            '#ffffff',
-            '☰ Menu',
-            hex(C.purple),
-            13,
-            () => this._open('menu'),
-        );
-        menuBtn.node.setPosition(left + 52 * u, H / 2 - insetTop - 38 * u, 0);
-
-        // Hero: 3D glossy jelly game logo directly from the Flow Sprite Sheet
-        const logoW = Math.min(cardW * 0.72, 235 * u);
-        const logoH = 124 * u;
-        JellyUIAtlas.mountIcon(
-            this._homeRoot,
-            'logo_title',
-            logoW,
-            logoH,
-            0,
-            H / 2 - insetTop - 118 * u,
-        );
+        const topY = H / 2 - insetTop - 32 * u;
+        this._button(this._homeRoot, 'HomeMenu', 88*u, 42*u, 21*u, C.white,
+            'Menu', hex(C.purple), 15, () => this._open('menu')).node.setPosition(left+44*u, topY, 0);
+        this._button(this._homeRoot, 'LevelMap', 88*u, 42*u, 21*u, C.white,
+            'Levels', hex(C.purple), 15, () => this._open('levels')).node.setPosition(right-44*u, topY, 0);
+        const available = topY - H * 0.218 - 28*u;
+        const logoH = Math.min(136*u, available * 0.9, W*0.364);
+        JellyUIAtlas.mountIcon(this._homeRoot, 'logo_title', logoH * 1.76, logoH, 0,
+            topY - 22*u - available * 0.5);
 
         // Floating action buttons (no heavy tray box — keeps the 3D jelly cube airy & modern)
-        const cardH = 114 * u;
+        const cardH = 132 * u;
         const cardY = -H / 2 + Math.max(26 * u, insetBottom + 16 * u) + cardH / 2;
         const card = this._uNode(this._homeRoot, 'HomeActions', cardW, cardH);
         card.setPosition(0, cardY, 0);
 
-        const innerW = Math.min(cardW * 0.94, 420 * u);
+        const innerW = Math.min(cardW * 0.96, 410 * u);
         const top = cardH / 2;
         const cta = this._button(
             card,
             'HomePlay',
             innerW,
-            56 * u,
-            28 * u,
+            64 * u,
+            32 * u,
             C.purple,
             'Play Level 1',
             hex(C.white),
-            17,
+            21,
             () => this.controller?.startLevel(this._state?.unlockedLevel ?? 1),
-            { gradientTo: C.purple2, bold: true, icon: 'icon_play', iconSize: 25 },
+            { gradientTo: C.purple2, bold: true, icon: 'icon_play', iconSize: 29 },
         );
-        cta.node.setPosition(0, top - 28 * u, 0);
+        cta.node.setPosition(0, top - 32 * u, 0);
         this._homePlay = cta.label;
 
-        const row2Y = top - 56 * u - 12 * u - 23 * u;
+        const row2Y = top - 64 * u - 14 * u - 25 * u;
         const gap2 = 12 * u;
         const w2 = (innerW - gap2) / 2;
         const daily = this._button(
             card,
             'HomeDaily',
             w2,
-            46 * u,
+            50 * u,
             23 * u,
             '#ffffff',
-            'Daily (0d)',
+            'Daily',
             hex(C.dark),
-            13.5,
+            15,
             () => this.controller?.startDailyChallenge(),
             { icon: 'icon_calendar', iconSize: 22 },
         );
@@ -504,12 +500,12 @@ export class JellyHUD extends Component {
             card,
             'HomeRanks',
             w2,
-            46 * u,
+            50 * u,
             23 * u,
             '#ffffff',
-            'Global Ranks',
+            'Race',
             hex(C.dark),
-            13.5,
+            15,
             () => this._open('leaderboard'),
             { icon: 'icon_trophy', iconSize: 22 },
         ).node.setPosition((w2 + gap2) / 2, row2Y, 0);
@@ -548,12 +544,14 @@ export class JellyHUD extends Component {
             { icon: 'icon_pause', iconSize: 21 },
         ).node.setPosition(pauseX, topY, 0);
 
+        this._surface(this._gameRoot, 'ScoreCard', levelW + 8*u, 58*u, 22*u, C.white)
+            .setPosition(0, topY, 0);
         const lvlNode = this._uNode(this._gameRoot, 'LevelPill', levelW, 28 * u);
-        lvlNode.setPosition(0, topY + 6 * u, 0);
+        lvlNode.setPosition(0, topY + 9 * u, 0);
         this._titleLabel = this._label(
             lvlNode,
             'Level 1',
-            18,
+            19,
             hex(C.ink),
             levelW,
             28 * u,
@@ -586,7 +584,7 @@ export class JellyHUD extends Component {
         this._subLabel = this._label(
             this._gameRoot,
             '0/1 · 00:00.0',
-            12,
+            13,
             hex(C.ink2),
             200 * u,
             20 * u,
@@ -594,11 +592,22 @@ export class JellyHUD extends Component {
             'center',
             true,
         );
-        this._subLabel.node.setPosition(0, topY - 15 * u, 0);
+        this._subLabel.node.setPosition(0, topY - 12 * u, 0);
 
         // Floating 3D jelly action buttons directly at bottom (no heavy outer tray box)
         const dockW = Math.min(W * 0.90, 480 * u);
-        const dockH = 48 * u;
+        this._goalLabel = this._label(this._gameRoot, '', 18, hex(C.dark), barW, 34*u, true, 'center', true);
+        this._goalLabel.node.setPosition(0, topY - 60*u, 0);
+        this._goalLabel.enableOutline = true;
+        this._goalLabel.outlineWidth = 2*u;
+        this._goalLabel.outlineColor = hex(C.white, 215);
+
+        // Hollow start marker and outlined arrow, projected onto the target slice.
+        this._guideNode = this._uNode(this._gameRoot, 'Swipe', 144*u, 44*u);
+        this._guideNode.addComponent(Graphics);
+        this._guideNode.active = false;
+
+        const dockH = 51 * u;
         const dock = this._uNode(this._gameRoot, 'BottomDock', dockW, dockH);
         dock.setPosition(
             0,
@@ -606,6 +615,11 @@ export class JellyHUD extends Component {
             0,
         );
         this._bottomDock = dock;
+        this._instruction = this._label(dock, '', 16, hex(C.white), dockW, 34*u, true, 'center', true);
+        this._instruction.node.setPosition(0, 57*u, 0);
+        this._instruction.enableOutline = true;
+        this._instruction.outlineColor = hex('#45218d', 195);
+        this._instruction.outlineWidth = 1.6*u;
 
         // Floating Skip Replay pill shown during post-solve admiration & auto-replay
         const skipBtn = this._button(
@@ -641,7 +655,7 @@ export class JellyHUD extends Component {
             '#ffffff',
             'Undo',
             hex(C.purple),
-            13.5,
+            15,
             () => this.controller?.undoMove(),
             { icon: 'icon_undo', iconSize: 21 },
         ).node.setPosition(-(dockW / 2) + w1 / 2, 0, 0);
@@ -654,10 +668,10 @@ export class JellyHUD extends Component {
             '#ff3e78',
             'Hint',
             hex(C.white),
-            13.5,
+            15,
             () => {
-                if ((this._state?.hints ?? 0) > 0 || this.controller?.cubeView?.hasActiveHint()) {
-                    void this.controller?.triggerHint('stock');
+                if (this._state?.lesson || this._state?.guiding || (this._state?.hints ?? 0) > 0) {
+                    this.controller?.triggerHint();
                 } else {
                     this._open('hint');
                 }
@@ -672,10 +686,10 @@ export class JellyHUD extends Component {
             w3,
             dockH,
             dockH / 2,
-            '#ff9a18',
-            'Tutorial',
-            hex(C.white),
-            13.5,
+            '#ffffff',
+            'Learn',
+            hex(C.purple),
+            15,
             () => this._open('tutorial'),
             { icon: 'icon_tutorial', iconSize: 21 },
         ).node.setPosition(dockW / 2 - w3 / 2, 0, 0);
@@ -700,14 +714,20 @@ export class JellyHUD extends Component {
             const root = s.onHome ? this._homeRoot : this._gameRoot;
             this.scheduleOnce(() => this._redrawGraphics(root), 0);
         }
-        if (this._lastOnHome === true && !s.onHome && this._rotateOn) {
+        if (!this.controller?.rotateMode && this._rotateOn) {
             this._rotateOn = false;
             if (this.controller) this.controller.rotateMode = false;
             this._paintRotateButton();
         }
         this._lastOnHome = s.onHome;
-        this._homePlay.string = `Play Level ${s.unlockedLevel}`;
-        this._homeDaily.string = `Daily (${s.dailyStreak}d)`;
+        this._homePlay.string = s.unlockedLevel === 1 ? 'Start Playing' : `Play Level ${s.unlockedLevel}`;
+        this._homeDaily.string = s.dailyDoneToday ? 'Daily Done' : 'Daily Puzzle';
+        this._goalLabel.string = s.solved ? (s.replaying ? 'Your replay' : 'Solved!') : goalText(s.level?.goal ?? 'solved');
+        this._instruction.string = this._rotateOn ? 'Drag to look around · Tap rotate to play'
+            : s.guiding ? 'Follow the light with your finger'
+            : s.playMode === 'level' && s.level ? `Earn 3 stars in ${s.level.parMoves} ${s.level.parMoves === 1 ? 'move' : 'moves'}`
+            : 'Swipe a row or column to turn it';
+        if (!s.guiding || s.solved) this._guideNode.active = false;
 
         if (s.playMode === 'level' && s.level) {
             this._titleLabel.string = `Level ${s.level.id}`;
@@ -720,21 +740,14 @@ export class JellyHUD extends Component {
         }
         this._setSubLabel(s, formatDurationMs(s.elapsedMs));
         if (this._hintBtnLabel) {
-            this._hintBtnLabel.string = s.hints > 0 ? `Hint (${s.hints})` : 'Hint';
+            this._hintBtnLabel.string = s.lesson ? 'Guide' : s.hints > 0 ? `Hint (${s.hints})` : 'Hints';
         }
         const showingShowcase = !s.onHome && (this._winShowcaseActive || s.replaying);
-        if (this._bottomDock) this._bottomDock.active = !showingShowcase;
+        if (this._bottomDock) this._bottomDock.active = !showingShowcase && !s.solved;
         if (this._skipReplayBtn) this._skipReplayBtn.active = showingShowcase;
 
 
-        if (s.toast && s.toast !== this._toastLabel.string) {
-            this._toastLabel.string = s.toast;
-            this._toastNode.active = true;
-            const token = ++this._toastToken;
-            this.scheduleOnce(() => {
-                if (token === this._toastToken) this._toastNode.active = false;
-            }, 2.6);
-        }
+        if (s.toast) this._flashToast(s.toast);
 
         if (this._modal !== 'none') this._rebuildModal();
     }
@@ -744,9 +757,7 @@ export class JellyHUD extends Component {
         this._rotateOn = !this._rotateOn;
         if (this.controller) this.controller.rotateMode = this._rotateOn;
         this._paintRotateButton();
-        if (this._rotateOn) {
-            this._flashToast('Drag to rotate view');
-        }
+        this._refreshHUD();
     }
 
     private _paintRotateButton(): void {
@@ -775,7 +786,7 @@ export class JellyHUD extends Component {
         const onHome = this._state?.onHome ?? true;
         this._toastNode.setPosition(
             0,
-            this._h / 2 - this._insetTop - (onHome ? 188 : 88) * this._u,
+            onHome ? -this._h * 0.235 : this._h / 2 - this._insetTop - 131 * this._u,
             0,
         );
         this._toastNode.active = true;
@@ -798,6 +809,7 @@ export class JellyHUD extends Component {
     }
 
     private _rebuildModal(): void {
+        for (const child of [...this._modalRoot.children]) child.destroy();
         this._modalRoot.removeAllChildren();
         this._mb = null;
         if (this.controller) this.controller.uiBlocking = this._modal !== 'none';
@@ -806,7 +818,7 @@ export class JellyHUD extends Component {
         const u = this._u;
         const backdrop = this._uNode(this._modalRoot, 'Backdrop', this._w, this._h);
         const g = backdrop.addComponent(Graphics);
-        g.fillColor = hex('#1c1028', 107);
+        g.fillColor = hex('#251050', this._modal === 'win' ? 65 : 112);
         g.rect(-this._w / 2, -this._h / 2, this._w, this._h);
         g.fill();
         backdrop.addComponent(BlockInputEvents);
@@ -834,6 +846,9 @@ export class JellyHUD extends Component {
                 break;
             case 'levels':
                 this._buildLevels();
+                break;
+            case 'free':
+                this._buildFree();
                 break;
             case 'menu':
                 this._buildMenu();
@@ -865,7 +880,10 @@ export class JellyHUD extends Component {
         for (const item of mb.items) {
             item.setPosition(item.position.x, item.position.y + shift, 0);
         }
-        mb.card.setPosition(0, 0, 0);
+        const room = this._h - this._insetTop - this._insetBottom - 20*u;
+        const scale = Math.min(1, room/H);
+        mb.card.setScale(scale, scale, 1);
+        mb.card.setPosition(0, (this._insetBottom - this._insetTop) / 2, 0);
         this._mb = null;
     }
 
@@ -968,8 +986,10 @@ export class JellyHUD extends Component {
     }
 
     private _buildMenu(): void {
-        this._mbTitle('Menu');
-        this._mbButton('Share Game', 'primary', () => {
+        this._mbHeader('Menu', this._closeButton());
+        this._mbButton('Free Play', 'primary', () => this._open('free'));
+        this._mbButton(this._state?.muted ? 'Sound Off' : 'Sound On', 'secondary', () => this.controller?.toggleMute());
+        this._mbButton('Share Game', 'secondary', () => {
             this._close();
             this.controller?.shareGame();
         });
@@ -988,7 +1008,23 @@ export class JellyHUD extends Component {
         }
         this._mbButton('Report an Ad', 'secondary', () => sys.openURL(SITE + '/support/#ads'));
         this._mbButton('Privacy Policy', 'secondary', () => sys.openURL(SITE + '/privacy/'));
-        this._mbButton('Close', 'secondary', () => this._close());
+    }
+
+    private _buildFree(): void {
+        this._mbHeader('Free Play', this._closeButton());
+        this._mbText('Pick a cube and solve at your own pace.', 14, C.ink2, 40);
+        const u = this._u, mb = this._mb!;
+        const w = (mb.w - 60*u)/3;
+        for (let r = 0; r < 3; r++) {
+            const row = this._uNode(mb.card, 'Sizes', mb.w, 48*u);
+            for (let c = 0; c < 3; c++) {
+                const n = 2 + r*3 + c;
+                this._button(row, 'Size', w, 48*u, 16*u, C.white, `${n}×${n}`, hex(C.purple), 16,
+                    () => { this._close(); this.controller?.startFreePlay(n); })
+                    .node.setPosition((c-1)*(w+10*u),0,0);
+            }
+            this._mbAdd(row, 48*u);
+        }
     }
 
     /** QA hook used by JellyBootstrap launch arguments. */
@@ -998,7 +1034,7 @@ export class JellyHUD extends Component {
             return;
         }
         if (
-            kind === 'menu' ||
+            kind === 'menu' || kind === 'free' ||
             kind === 'levels' ||
             kind === 'leaderboard' ||
             kind === 'pause' ||
@@ -1012,41 +1048,93 @@ export class JellyHUD extends Component {
     private _buildPause(): void {
         const s = this._state!;
         this._mbTitle('Paused');
-        this._mbButton('🏠 Home', 'primary', () => {
+        this._mbButton('Home', 'secondary', () => {
             this._close();
             this.controller?.showHome();
         });
-        this._mbButton('↻ Restart Level', 'secondary', () => {
+        this._mbButton('Restart', 'secondary', () => {
             this._close();
             this.controller?.resetCurrent();
         });
-        this._mbButton(s.muted ? '🔇 Sound: Off' : '🔊 Sound: On', 'secondary', () => {
+        this._mbButton(s.muted ? 'Sound Off' : 'Sound On', 'secondary', () => {
             this.controller?.toggleMute();
         });
-        this._mbButton('▶ Resume', 'secondary', () => {
+        this._mbButton('Resume', 'primary', () => {
             this._close();
             this.controller?.setPaused(false);
         });
     }
 
+    private _drawSwipe(t: number): void {
+        const u = this._u, g = this._guideNode.getComponent(Graphics)!;
+        g.clear();
+        const f = Math.min(1, Math.max(0, (t-0.22)/0.98));
+        const x = f*f*(3-2*f)*74;
+        const opacity = Math.min(1, (1.65-t)*4);
+        const disc = (cx: number, radius: number, color: string, alpha: number) => {
+            g.fillColor = hex(color, Math.floor(alpha * opacity));
+            g.circle(cx*u, 0, radius*u);
+            g.fill();
+        };
+        for (let i=0; i<12; i++) {
+            const k=i/12;
+            disc(x*k, 1+3*k, '#6936da', 50);
+            disc(x*k, 0.9+2*k, '#fff6aa', 90+145*k);
+        }
+        disc(0, 4, C.white, 220);
+        disc(x, 18, '#6038bb', 40);
+        disc(x, 14, '#fff7be', 118);
+        disc(x, 10.5, '#8040ca', 170);
+        disc(x, 9, C.white, 255);
+        disc(x, 6.2, '#ffbf33', 255);
+        disc(x-1, 3, '#ffed96', 255);
+    }
+
+    private _drawConfetti(t: number): void {
+        const g = this._confetti, u = this._u;
+        g.clear();
+        if (t >= 2.2) return;
+        const colors = ['#ffe65e','#ff5582','#ffffff','#1cecd5','#ffab32','#ad79ff'];
+        for (let i=0; i<68; i++) {
+            const age = t - (i%7)*0.039;
+            if (age < 0) continue;
+            const side = i%2 ? 1 : -1;
+            const x = side*this._w*(0.46 - (0.08 + (i*17%37)*0.013)*age);
+            const y = this._h*(-0.18 + (0.85 + (i*13%31)*0.018)*age - 0.77*age*age);
+            if (Math.abs(y)>this._h*0.52) continue;
+            const a = i*4.1+age*(5+i%11);
+            const dx = Math.cos(a)*5*u, dy = Math.sin(a)*5*u;
+            const k = 0.15+0.4*Math.abs(Math.cos(a*0.74));
+            g.fillColor = hex(colors[i%6], Math.round(255*Math.min(1,(2.2-t)*2)));
+            g.moveTo(x+dx-dy*k, y+dy+dx*k);
+            g.lineTo(x-dx-dy*k, y-dy+dx*k);
+            g.lineTo(x-dx+dy*k, y-dy-dx*k);
+            g.lineTo(x+dx+dy*k, y+dy-dx*k);
+            g.close();
+            g.fill();
+        }
+    }
+
     private _buildHint(): void {
-        this._mbTitle('Hints');
-        this._mbText('Highlights the next slice.', 13, '#664e76', 24);
-        this._mbButton('Watch Ad (+5 Hints)', 'gold', () => {
+        this._mbTitle('More hints');
+        this._mbText('Each hint shows one move. You can also undo or try a free demo.', 15, C.ink2, 62);
+        this._mbButton('Watch video ad for 5 hints', 'gold', () => {
             this._close();
-            void this.controller?.triggerHint('ad');
+            void this.controller?.refillHints();
         });
-        this._mbButton('Cancel', 'secondary', () => this._close());
+        this._mbButton('Keep playing', 'secondary', () => this._close());
     }
 
     private _buildTutorial(): void {
-        this._mbTitle('Auto Solve');
-        this._mbText('Step-by-step demo (unranked).', 13, '#664e76', 24);
-        this._mbButton('Watch Ad', 'gold', () => {
+        this._mbTitle('How to play');
+        this._mbText(goalText(this._state?.level?.goal ?? 'solved'), 16, C.purple, 38);
+        this._mbText('Swipe a row or column to turn it. Tap the rotate button to look around, then tap again to resume.', 15, C.ink2, 84);
+        this._mbText('The free demo solves this puzzle for you. It earns no stars or race time.', 14, C.ink2, 60);
+        this._mbButton('Keep playing', 'primary', () => this._close());
+        this._mbButton('Watch free demo', 'secondary', () => {
             this._close();
-            void this.controller?.triggerTutorial();
+            this.controller?.triggerTutorial();
         });
-        this._mbButton('Cancel', 'secondary', () => this._close());
     }
 
     private _buildWin(): void {
@@ -1072,14 +1160,14 @@ export class JellyHUD extends Component {
         }
 
         const stars = s.playMode === 'level' && s.level ? computeStars(s.moves, s.level) : 3;
-        this._mbTitle('Jelly Solved!');
+        this._mbTitle(s.playMode === 'level' ? `Level ${s.level!.id} Complete!` : 'Jelly Solved!', 22);
         const starsNode = this._uNode(this._mb!.card, 'Stars', this._mb!.w - 40 * u, 52 * u);
         const starSpacing = 54 * u;
         for (let i = 0; i < 3; i++) {
             const earned = i < stars;
             const sz = i === 1 ? 50 * u : 42 * u;
             const yOff = i === 1 ? 4 * u : -2 * u;
-            JellyUIAtlas.mountIcon(
+            const star = JellyUIAtlas.mountIcon(
                 starsNode,
                 'icon_star',
                 sz,
@@ -1088,6 +1176,11 @@ export class JellyHUD extends Component {
                 yOff,
                 earned ? Color.WHITE : new Color(180, 170, 200, 110),
             );
+            if (earned) {
+                star.setScale(0.01,0.01,1);
+                tween(star).delay(i*0.13)
+                    .to(0.26, { scale: new Vec3(1,1,1) }, {easing: 'backOut'}).start();
+            }
         }
         this._mbAdd(starsNode, 52 * u, 8);
 
@@ -1106,14 +1199,14 @@ export class JellyHUD extends Component {
         }
 
         this._mbText(
-            `Time: ${formatDurationMs(s.elapsedMs)} · ${s.moves} moves`,
+            `${formatDurationMs(s.elapsedMs)}   ·   ${s.moves} ${s.moves === 1 ? 'move' : 'moves'}`,
             14,
             '#664e76',
             24,
         );
 
         if (s.lastPlayerMoveCount > 0) {
-            this._mbButton(`Watch Replay (${s.lastPlayerMoveCount} moves)`, 'secondary', () => {
+            this._mbButton('Watch Replay', 'secondary', () => {
                 this._close();
                 this.controller?.replayLastSolve(() => {
                     this._modal = 'win';
@@ -1260,7 +1353,7 @@ export class JellyHUD extends Component {
         const s = this._state!;
         const u = this._u;
         const mb = this._mb!;
-        this._mbTitle(`Select Level (1–${TOTAL_LEVELS})`);
+        this._mbTitle('Choose a level');
 
         const cols = 5;
         const gap = 8 * u;
@@ -1281,10 +1374,10 @@ export class JellyHUD extends Component {
                     cellW,
                     cellH,
                     12 * u,
-                    unlocked ? '#f0e8f8' : '#ececef',
-                    `${id}  ${unlocked ? '★'.repeat(stars) || '·' : '🔒'}`,
-                    unlocked ? hex(C.dark) : hex('#9a9aa6'),
-                    11,
+                    id === s.unlockedLevel ? C.purple : unlocked ? C.white : '#ececef',
+                    stars ? `${id} ${'★'.repeat(stars)}` : `${id}`,
+                    id === s.unlockedLevel ? hex(C.white) : unlocked ? hex(C.dark) : hex('#9a9aa6'),
+                    15,
                     () => {
                         if (!unlocked) return;
                         this._close();

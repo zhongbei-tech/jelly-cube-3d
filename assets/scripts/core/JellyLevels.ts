@@ -168,3 +168,17 @@ export function computeStars(movesUsed: number, level: JellyLevelDef): 1 | 2 | 3
     if (movesUsed <= level.parMoves + 3) return 2;
     return 1;
 }
+
+/** The first three lessons stay playable offline, including after a wrong turn. */
+export function isLesson(id: number): boolean {
+    return id >= 1 && id <= 3;
+}
+
+export function goalText(goal: PatternGoal): string {
+    switch (goal) {
+        case 'checkerboard': return 'Alternate two colors on every face';
+        case 'cross': return 'Make 2 crosses and 4 striped faces';
+        case 'donut': return 'Make a ring around each center';
+        default: return 'One color on each face';
+    }
+}

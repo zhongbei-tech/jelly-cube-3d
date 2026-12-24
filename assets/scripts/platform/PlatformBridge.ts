@@ -3,7 +3,7 @@
 
 import { native, sys } from 'cc';
 
-export type AdPlacement = 'hint' | 'double_reward' | 'skin_trial' | 'level_complete';
+export type AdPlacement = 'hint';
 
 export interface PlatformListener {
     onCoinsGranted?(amount: number): void;
