@@ -7,6 +7,10 @@ on:
       - 'cocos-v*'
   workflow_dispatch:
     inputs:
+      android_only:
+        description: Build Android only, keeping the current TestFlight build
+        type: boolean
+        default: false
       ios_only:
         description: Retry iOS without building or uploading Android
         type: boolean
@@ -223,6 +227,7 @@ jobs:
         run: rm -f "$RUNNER_TEMP/jellycube3d-upload.jks"
 
   ios:
+    if: ${{ !inputs.android_only }}
     name: iOS IPA -> TestFlight
     needs: versions
     runs-on: macos-latest

@@ -1,6 +1,6 @@
 // Jelly Cube 3D — Smooth 360° Unrestricted Quaternion Orbital Camera Rig
 
-import { _decorator, Camera, Component, Quat, Vec3, view } from 'cc';
+import { _decorator, Camera, Component, Quat, Vec3, view, sys } from 'cc';
 
 const { ccclass, property } = _decorator;
 
@@ -39,7 +39,9 @@ export class JellyCameraRig extends Component {
         const vs = view.getVisibleSize();
         const aspect = vs.width / Math.max(1, vs.height);
         const aspectScale = aspect >= 0.68 ? 1.04 : aspect >= 0.58 ? 1.15 : 1.3;
-        this._targetDistance = (4.6 + size * 2.2) * aspectScale;
+        const margin = sys.isNative && sys.os === sys.OS.ANDROID && aspect < 0.58
+            ? Math.max(1, 0.51 / Math.max(0.35, aspect)) : 1;
+        this._targetDistance = (4.6 + size * 2.2) * aspectScale * margin;
     }
 
     orbitBy(deltaX: number, deltaY: number): void {

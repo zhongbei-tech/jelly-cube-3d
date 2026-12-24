@@ -137,7 +137,12 @@ export class JellyHUD extends Component {
         } else {
             const frame = view.getFrameSize();
             const dpr = view.getDevicePixelRatio() || 1;
-            const logicalW = Math.max(320, frame.width / Math.max(1, dpr));
+            // Android JSB may report physical pixels with a DPR of 1.
+            // Keep native phone controls in the same range as a 390 pt phone.
+            const points = frame.width / Math.max(1, dpr);
+            const logicalW = sys.isNative && sys.os === sys.OS.ANDROID
+                ? Math.min(412, Math.max(360, points))
+                : Math.max(320, points);
             this._u = this._w / logicalW;
         }
         // false: the default symmetric rect mirrors the larger of top/bottom
