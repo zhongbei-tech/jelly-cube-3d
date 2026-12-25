@@ -1,3 +1,4 @@
+import { GameData } from '../GameData';
 // Jelly Cube 3D — Main Cocos Game Controller (Input, Modes, Timer, Replay, & Ads)
 
 import {
@@ -308,6 +309,7 @@ export class JellyGameController extends Component {
     }
 
     startLevel(levelId: number): void {
+        GameData.event('level_start', {level: levelId});
         this._onHome = false;
         this._playMode = 'level';
         const clamped = Math.max(1, Math.min(TOTAL_LEVELS, levelId));

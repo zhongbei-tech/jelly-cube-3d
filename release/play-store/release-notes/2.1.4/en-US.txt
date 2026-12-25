@@ -1,0 +1,1 @@
+Choose separately whether to share gameplay analytics and crash reports in Privacy. Your choices can be changed at any time.

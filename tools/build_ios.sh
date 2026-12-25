@@ -37,10 +37,10 @@ BUNDLE_ID="${BUNDLE_ID:-tech.zhongbei.jellycube3d}"
 APP_NAME="${APP_NAME:-jellycube3d}"
 DISPLAY_NAME="${DISPLAY_NAME:-Jelly Cube 3D}"
 SIGNING_IDENTITY="${SIGNING_IDENTITY:-Apple Distribution: Zhenwei Ruan (2VA9TC6SG4)}"
-ASC_KEY_PATH="${ASC_KEY_PATH:-/Users/echo/workspace/keys/AuthKey_3A864HP66K.p8}"
-ASC_KEY_ID="${ASC_KEY_ID:-3A864HP66K}"
-ASC_ISSUER="${ASC_ISSUER:-3c721bed-bf99-4f67-891f-5ae3b78bc7ac}"
-ADMOB_APP_ID="${ADMOB_APP_ID:-ca-app-pub-2271052258925299~4315636529}"
+ASC_KEY_PATH="${ASC_KEY_PATH:-}"
+ASC_KEY_ID="${ASC_KEY_ID:-}"
+ASC_ISSUER="${ASC_ISSUER:-}"
+ADMOB_APP_ID="${ADMOB_APP_ID:-__NE_IOS_APP__}"
 PRIVACY="$ROOT/tools/ios/PrivacyInfo.xcprivacy"
 # Cocos 3.8.6 defaults to iOS 12.0; modern Xcode (26+) refuses anything
 # below 15.0.
@@ -348,6 +348,11 @@ target '$SCHEME' do
   pod 'GoogleUserMessagingPlatform', '3.1.0'
 end
 PODFILE
+python3 "$ROOT/tools/telemetry/prepare.py" ios "$PROJ_DIR"
+if ! ruby -rxcodeproj -e '' 2>/dev/null; then
+    export GEM_PATH="$(brew --prefix cocoapods)/libexec:$(gem env gempath)"
+fi
+ruby "$ROOT/tools/telemetry/integrate.rb" "$PROJ_DIR"
 (cd "$PROJ_DIR" && pod install --repo-update)
 WORKSPACE="$(find -L "$PROJ_DIR" -maxdepth 1 -name '*.xcworkspace' -print -quit)"
 if [[ -z "$WORKSPACE" ]]; then

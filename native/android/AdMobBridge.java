@@ -23,8 +23,8 @@ import com.google.android.ump.ConsentInformation;
 import com.google.android.ump.ConsentRequestParameters;
 import com.google.android.ump.UserMessagingPlatform;
 public class AdMobBridge {
-    // Production App ID (AndroidManifest.xml APPLICATION_ID): ca-app-pub-2271052258925299~2443463295
-    private static final String REWARDED_UNIT_ID = "ca-app-pub-2271052258925299/9079650680";
+    // Production App ID (AndroidManifest.xml APPLICATION_ID): __NE_ANDROID_APP__
+    private static final String REWARDED_UNIT_ID = "__NE_ANDROID_REWARD__";
     private static Activity sActivity;
     private static RewardedAd sRewardedAd;
     private static boolean sRewardedLoading = false;

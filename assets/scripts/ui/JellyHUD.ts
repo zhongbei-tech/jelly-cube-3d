@@ -1,3 +1,4 @@
+import { GameData } from '../GameData';
 import {
     _decorator,
     BlockInputEvents,
@@ -124,6 +125,7 @@ export class JellyHUD extends Component {
     private _mb: { card: Node; w: number; cursor: number; items: Node[] } | null = null;
 
     start(): void {
+        GameData.start();
         // The canvas is aligned to the screen during load; read the visible
         // size here so the layout follows the real design resolution.
         const vs = view.getVisibleSize();
@@ -1010,7 +1012,10 @@ export class JellyHUD extends Component {
             });
         }
         this._mbButton('Report an Ad', 'secondary', () => sys.openURL(SITE + '/support/#ads'));
-        this._mbButton('Privacy Policy', 'secondary', () => sys.openURL(SITE + '/privacy/'));
+        this._mbButton(GameData.available ? 'Privacy & Data' : 'Privacy Policy', 'secondary', () => {
+            const policy = SITE + '/privacy/';
+            if (!GameData.manage(policy)) sys.openURL(policy);
+        });
     }
 
     private _buildFree(): void {

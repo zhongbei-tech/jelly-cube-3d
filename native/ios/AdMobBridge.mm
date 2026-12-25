@@ -1,5 +1,5 @@
 // iOS AdMob Bridge for Cocos Creator 3.8.6 (GoogleMobileAds SDK)
-// Production App ID (Info.plist GADApplicationIdentifier): ca-app-pub-2271052258925299~4315636529
+// Production App ID (Info.plist GADApplicationIdentifier): __NE_IOS_APP__
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
@@ -13,7 +13,7 @@
 #if DEBUG || TARGET_OS_SIMULATOR
 static NSString *const kIosRewardedUnitId = @"ca-app-pub-3940256099942544/1712485313";
 #else
-static NSString *const kIosRewardedUnitId = @"ca-app-pub-2271052258925299/2302936450";
+static NSString *const kIosRewardedUnitId = @"__NE_IOS_REWARD__";
 #endif
 
 @interface AdMobBridge : NSObject <GADFullScreenContentDelegate>

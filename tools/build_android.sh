@@ -33,7 +33,7 @@ APP_ABI="${APP_ABI:-arm64-v8a}"
 APP_NAME="${APP_NAME:-jellycube3d}"
 DISPLAY_NAME="${DISPLAY_NAME:-Jelly Cube 3D}"
 PACKAGE_ID="${PACKAGE_ID:-tech.zhongbei.jellycube3d}"
-ADMOB_APP_ID="${ADMOB_APP_ID:-ca-app-pub-2271052258925299~2443463295}"
+ADMOB_APP_ID="${ADMOB_APP_ID:-__NE_ANDROID_APP__}"
 KEY_PASS="${KEY_PASS:-${KEYSTORE_PASS:-}}"
 
 eval "$(python3 "$ROOT/tools/set_versions.py" get)"
@@ -433,6 +433,7 @@ if ! grep -q 'com.google.android.gms.permission.AD_ID" tools:node="remove"' "$MA
 	echo "manifest: AD_ID force-removed (tools:node=remove)"
 fi
 
+python3 "$ROOT/tools/telemetry/prepare.py" android "$PROJ_DIR" "$MAIN_MANIFEST"
 GRADLE="$PROJ_DIR/gradlew"
 if [[ ! -x "$GRADLE" ]]; then
 	GRADLE="gradle"

@@ -1,423 +1,224 @@
-name: release
-
-on:
+name: Mobile release
+'on':
   push:
     tags:
-      - 'v*'
-      - 'cocos-v*'
-  workflow_dispatch:
-    inputs:
-      android_only:
-        description: Build Android only, keeping the current TestFlight build
-        type: boolean
-        default: false
-      ios_only:
-        description: Retry iOS without building or uploading Android
-        type: boolean
-        default: false
-      use_intel_macos:
-        description: Use an Intel macOS 26 runner for iOS when arm64 capacity is exhausted
-        type: boolean
-        default: false
-      dry_run:
-        description: Build debug/unsigned packages without signing or store upload
-        type: boolean
-        default: false
-
+    - cocos-v*
 permissions:
   contents: read
-
 concurrency:
-  group: jellycube3d-${{ github.ref }}-${{ inputs.ios_only && 'ios-retry' || 'release' }}
+  group: native-release
   cancel-in-progress: false
-
 env:
   COCOS_VERSION: 3.8.6
   COCOS_ZIP: CocosCreator-v3.8.6-mac-032501.zip
   ANDROID_NDK_VERSION: 27.2.12479018
   ANDROID_COMPILE_SDK_VERSION: 36
   ANDROID_TARGET_SDK_VERSION: 36
-
+  VERSION: 2.1.4
+  BUILD: '263120116'
 jobs:
-  versions:
-    name: Resolve version/build
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      version: ${{ steps.versions.outputs.version }}
-      build: ${{ steps.versions.outputs.build }}
-    steps:
-      - uses: actions/checkout@v4
-      - id: versions
-        run: |
-          eval "$(python3 tools/set_versions.py get)"
-          TAG_VER="${GITHUB_REF_NAME#cocos-}"
-          TAG_VER="${TAG_VER#v}"
-          if [[ "$GITHUB_EVENT_NAME" == "push" && "$TAG_VER" != "$version" ]]; then
-            echo "::error::Tag $GITHUB_REF_NAME must match release/version.json version $version"
-            exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "build=$build" >> "$GITHUB_OUTPUT"
-
-  android:
-    if: ${{ !inputs.ios_only }}
-    name: Android AAB -> Play internal
-    needs: versions
+  build:
     runs-on: macos-latest
-    timeout-minutes: 90
-    env:
-      VERSION: ${{ needs.versions.outputs.version }}
-      BUILD: ${{ needs.versions.outputs.build }}
+    timeout-minutes: 150
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Set up Android SDK tools
-        uses: android-actions/setup-android@v4
-
-      - name: Cache Android SDK/NDK & Gradle
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/Library/Android/sdk/ndk/${{ env.ANDROID_NDK_VERSION }}
-            ~/Library/Android/sdk/platforms/android-${{ env.ANDROID_COMPILE_SDK_VERSION }}
-            ~/Library/Android/sdk/build-tools/36.0.0
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: android-sdk-${{ env.ANDROID_COMPILE_SDK_VERSION }}-ndk-${{ env.ANDROID_NDK_VERSION }}-gradle-${{ hashFiles('native/engine/android/**/*.gradle*', 'tools/build_android.sh') }}
-          restore-keys: |
-            android-sdk-${{ env.ANDROID_COMPILE_SDK_VERSION }}-ndk-${{ env.ANDROID_NDK_VERSION }}-
-
-      - name: Install Android SDK components
-        run: |
-          set -euo pipefail
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
-          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          if [[ ! -d "$SDK_ROOT/ndk/${ANDROID_NDK_VERSION}" || ! -d "$SDK_ROOT/platforms/android-${ANDROID_COMPILE_SDK_VERSION}" ]]; then
-            sdkmanager "platforms;android-${ANDROID_COMPILE_SDK_VERSION}" "build-tools;36.0.0" "ndk;${ANDROID_NDK_VERSION}"
-          else
-            echo "Android SDK/NDK restored from cache"
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+    - name: Verify tag and release notes
+      run: |-
+        set -eu
+        test "$GITHUB_REF_NAME" = "cocos-v$VERSION"
+        eval "$(python3 tools/set_versions.py get)"
+        test "$VERSION" = "$version" && test "$BUILD" = "$build" || exit 1
+        for dir in app-store play-store; do
+          test "$(find "release/$dir/release-notes/$VERSION" -name '*.txt' -size +0c | wc -l)" -eq 4
+        done
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '17'
+    - name: Set up Android SDK tools
+      uses: android-actions/setup-android@v4
+    - name: Install Android SDK components
+      run: |
+        set -euo pipefail
+        SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
+        echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+        echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+        if [[ ! -d "$SDK_ROOT/ndk/${ANDROID_NDK_VERSION}" || ! -d "$SDK_ROOT/platforms/android-${ANDROID_COMPILE_SDK_VERSION}" ]]; then
+          sdkmanager "platforms;android-${ANDROID_COMPILE_SDK_VERSION}" "build-tools;36.0.0" "ndk;${ANDROID_NDK_VERSION}"
+        else
+          echo "Android SDK/NDK restored from cache"
+        fi
+    - name: Restore Cocos Creator
+      id: cocos-cache
+      uses: actions/cache@v4
+      with:
+        path: ~/cocos-creator
+        key: cocos-creator-${{ env.COCOS_VERSION }}-mac
+    - name: Download Cocos Creator
+      if: steps.cocos-cache.outputs.cache-hit != 'true'
+      run: |
+        set -euo pipefail
+        mkdir -p "$HOME/cocos-creator"
+        URL="https://download.cocos.com/CocosCreator/v${COCOS_VERSION}/${COCOS_ZIP}"
+        for attempt in 1 2 3 4 5; do
+          curl -L --fail -C - -o /tmp/cocos.zip "$URL" || true
+          if unzip -tq /tmp/cocos.zip >/dev/null 2>&1; then
+            echo "Cocos Creator archive verified"
+            break
           fi
-
-      - name: Restore Cocos Creator
-        id: cocos-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/cocos-creator
-          key: cocos-creator-${{ env.COCOS_VERSION }}-mac
-
-      - name: Download Cocos Creator
-        if: steps.cocos-cache.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          mkdir -p "$HOME/cocos-creator"
-          URL="https://download.cocos.com/CocosCreator/v${COCOS_VERSION}/${COCOS_ZIP}"
-          for attempt in 1 2 3 4 5; do
-            curl -L --fail -C - -o /tmp/cocos.zip "$URL" || true
-            if unzip -tq /tmp/cocos.zip >/dev/null 2>&1; then
-              echo "Cocos Creator archive verified"
-              break
-            fi
-            echo "::warning::Cocos Creator download attempt $attempt was incomplete"
-            sleep 15
-          done
-          unzip -tq /tmp/cocos.zip
-          unzip -q /tmp/cocos.zip -d "$HOME/cocos-creator"
-
-      - name: Register Cocos Creator
-        run: |
-          set -euo pipefail
-          COCOS="$HOME/cocos-creator/CocosCreator.app/Contents/MacOS/CocosCreator"
-          test -x "$COCOS"
-          echo "COCOS=$COCOS" >> "$GITHUB_ENV"
-
-      - name: Cache Android ccache
-        uses: actions/cache@v4
-        with:
-          path: ~/.ccache
-          key: ccache-android-${{ runner.os }}-${{ hashFiles('native/android/**', 'tools/build_android.sh') }}
-          restore-keys: |
-            ccache-android-${{ runner.os }}-
-
-      - name: Set up ccache
-        run: |
-          command -v ccache >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install ccache
-          ccache --set-config=max_size=1.5G
-          ccache --set-config=compression=true
-          ccache --set-config=base_dir="$GITHUB_WORKSPACE"
-          ccache -z
-
-      - name: Set up Android signing
-        if: ${{ !inputs.dry_run }}
-        env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          umask 077
-          if [[ -z "$KEYSTORE_B64" || -z "$KEYSTORE_PASSWORD" || -z "$KEY_ALIAS" ]]; then
-            echo "::error::Configure ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, and ANDROID_KEY_ALIAS secrets"
-            exit 1
-          fi
-          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/jellycube3d-upload.jks"
-          {
-            echo "KEYSTORE=$RUNNER_TEMP/jellycube3d-upload.jks"
-            echo "KEYSTORE_PASS=$KEYSTORE_PASSWORD"
-            echo "KEYSTORE_USER=$KEY_ALIAS"
-            echo "KEY_PASS=${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
-          } >> "$GITHUB_ENV"
-
-      - name: Build Android package
-        env:
-          STAGE: ${{ inputs.dry_run && 'debug' || 'release' }}
-          TARGET_SDK: ${{ env.ANDROID_TARGET_SDK_VERSION }}
-          COMPILE_SDK: ${{ env.ANDROID_COMPILE_SDK_VERSION }}
-          GRADLE_OPTS: -Dorg.gradle.daemon=false
-        run: ./tools/build_android.sh
-
-      - name: Stage signed AAB
-        if: ${{ !inputs.dry_run }}
-        run: |
-          set -euo pipefail
-          mkdir -p dist
-          cp export/android/jellycube3d-release.aab "dist/jellycube3d-$VERSION+$BUILD.aab"
-          (cd dist && shasum -a 256 "jellycube3d-$VERSION+$BUILD.aab" > "jellycube3d-$VERSION+$BUILD.aab.sha256")
-
-      - uses: actions/upload-artifact@v4
-        if: ${{ !inputs.dry_run }}
-        with:
-          name: android-release
-          path: |
-            dist/*.aab
-            dist/*.sha256
-          if-no-files-found: error
-          retention-days: 14
-
-      - uses: actions/upload-artifact@v4
-        if: ${{ inputs.dry_run }}
-        with:
-          name: android-debug
-          path: export/android/*.apk
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Upload to Google Play (internal track)
-        if: ${{ !inputs.dry_run }}
-        env:
-          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
-        run: |
-          set -euo pipefail
-          if [[ -z "$GOOGLE_PLAY_SERVICE_ACCOUNT_JSON" ]]; then
-            echo "::error::GOOGLE_PLAY_SERVICE_ACCOUNT_JSON is not configured"
-            exit 1
-          fi
-          python3 -m pip install --quiet --break-system-packages 'PyJWT[crypto]' \
-            || python3 -m pip install --quiet 'PyJWT[crypto]'
-          python3 tools/play_upload_release.py \
-            --package tech.zhongbei.jellycube3d \
-            --aab "dist/jellycube3d-$VERSION+$BUILD.aab" \
-            --version "$VERSION"
-
-      - name: Remove signing material
-        if: always()
-        run: rm -f "$RUNNER_TEMP/jellycube3d-upload.jks"
-
-  ios:
-    if: ${{ !inputs.android_only }}
-    name: iOS IPA -> TestFlight
-    needs: versions
-    runs-on: ${{ inputs.use_intel_macos && 'macos-26-intel' || 'macos-latest' }}
-    timeout-minutes: 120
-    concurrency:
-      group: jellycube3d-ios-${{ github.ref }}
-      cancel-in-progress: false
-    env:
-      VERSION: ${{ needs.versions.outputs.version }}
-      BUILD: ${{ needs.versions.outputs.build }}
-      APPSTORE_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-      APPSTORE_ISSUER: ${{ secrets.APPLE_API_ISSUER_ID }}
-      APPSTORE_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Show Xcode version
-        run: xcodebuild -version
-
-      - name: Restore Cocos Creator
-        id: cocos-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/cocos-creator
-          key: cocos-creator-${{ env.COCOS_VERSION }}-mac
-
-      - name: Download Cocos Creator
-        if: steps.cocos-cache.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          mkdir -p "$HOME/cocos-creator"
-          URL="https://download.cocos.com/CocosCreator/v${COCOS_VERSION}/${COCOS_ZIP}"
-          for attempt in 1 2 3 4 5; do
-            curl -L --fail -C - -o /tmp/cocos.zip "$URL" || true
-            if unzip -tq /tmp/cocos.zip >/dev/null 2>&1; then
-              echo "Cocos Creator archive verified"
-              break
-            fi
-            echo "::warning::Cocos Creator download attempt $attempt was incomplete"
-            sleep 15
-          done
-          unzip -tq /tmp/cocos.zip
-          unzip -q /tmp/cocos.zip -d "$HOME/cocos-creator"
-
-      - name: Register Cocos binary
-        run: |
-          set -euo pipefail
-          COCOS="$HOME/cocos-creator/CocosCreator.app/Contents/MacOS/CocosCreator"
-          test -x "$COCOS"
-          echo "COCOS=$COCOS" >> "$GITHUB_ENV"
-
-      - name: Cache CocoaPods
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cocoapods
-            ~/Library/Caches/CocoaPods
-          key: cocoapods-${{ runner.os }}-${{ hashFiles('tools/build_ios.sh') }}
-          restore-keys: |
-            cocoapods-${{ runner.os }}-
-
-      - name: Cache iOS ccache
-        uses: actions/cache@v4
-        with:
-          path: ~/.ccache
-          key: ccache-ios-${{ runner.os }}-${{ hashFiles('native/ios/**', 'tools/build_ios.sh') }}
-          restore-keys: |
-            ccache-ios-${{ runner.os }}-
-
-      - name: Set up iOS compiler cache if available
-        run: |
-          # Intel Homebrew may build ccache and its dependencies from source.
-          # build_ios.sh falls back to Apple's compiler without the wrapper.
-          if ! command -v ccache >/dev/null 2>&1; then
-            if [[ "$RUNNER_ARCH" == X64 ]]; then
-              echo "Using Xcode directly on Intel"
-              exit 0
-            fi
-            HOMEBREW_NO_AUTO_UPDATE=1 brew install --force-bottle ccache || exit 0
-          fi
-          ccache --set-config=max_size=1.5G
-          ccache --set-config=compression=true
-          ccache --set-config=base_dir="$GITHUB_WORKSPACE"
-          ccache -z
-
-      - name: Import Apple distribution signing
-        if: ${{ !inputs.dry_run }}
-        env:
-          CERT_P12: ${{ secrets.APPLE_DISTRIBUTION_CERT_P12 }}
-          CERT_PASSWORD: ${{ secrets.APPLE_DISTRIBUTION_CERT_PASSWORD }}
-          SIGNING_IDENTITY_SECRET: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-        run: |
-          set -euo pipefail
-          umask 077
-          if [[ -z "$CERT_P12" || -z "$CERT_PASSWORD" ]]; then
-            echo "::error::APPLE_DISTRIBUTION_CERT_* secrets are not configured"
-            exit 1
-          fi
-          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
-          export KEYCHAIN_PASSWORD
-          echo "::add-mask::$KEYCHAIN_PASSWORD"
-          echo "KEYCHAIN_PASSWORD=$KEYCHAIN_PASSWORD" >> "$GITHUB_ENV"
-          KEYCHAIN="$RUNNER_TEMP/mobile-signing.keychain-db"
-          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN"
-          security list-keychains -d user -s "$KEYCHAIN" "$HOME/Library/Keychains/login.keychain-db"
-          printf '%s' "$CERT_P12" | base64 -d > "$RUNNER_TEMP/distribution.p12"
-          security import "$RUNNER_TEMP/distribution.p12" -P "$CERT_PASSWORD" \
-            -k "$KEYCHAIN" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s \
-            -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
-          security find-identity -v -p codesigning "$KEYCHAIN"
-          if [[ -n "$SIGNING_IDENTITY_SECRET" ]]; then
-            echo "SIGNING_IDENTITY=$SIGNING_IDENTITY_SECRET" >> "$GITHUB_ENV"
-          fi
-
-      - name: Write the ASC API key (provisioning + altool)
-        if: ${{ !inputs.dry_run }}
-        run: |
-          set -euo pipefail
-          if [[ -z "$APPSTORE_KEY_ID" || -z "$APPSTORE_ISSUER" || -z "$APPSTORE_PRIVATE_KEY" ]]; then
-            echo "::error::APPLE_API_* secrets are not configured"
-            exit 1
-          fi
-          mkdir -p "$HOME/.appstoreconnect/private_keys" "$RUNNER_TEMP/asc"
-          printf '%s\n' "$APPSTORE_PRIVATE_KEY" \
-            > "$HOME/.appstoreconnect/private_keys/AuthKey_$APPSTORE_KEY_ID.p8"
-          chmod 600 "$HOME/.appstoreconnect/private_keys/AuthKey_$APPSTORE_KEY_ID.p8"
-          cp "$HOME/.appstoreconnect/private_keys/AuthKey_$APPSTORE_KEY_ID.p8" \
-            "$RUNNER_TEMP/asc/AuthKey_$APPSTORE_KEY_ID.p8"
-          {
-            echo "ASC_KEY_PATH=$RUNNER_TEMP/asc/AuthKey_$APPSTORE_KEY_ID.p8"
-            echo "ASC_KEY_ID=$APPSTORE_KEY_ID"
-            echo "ASC_ISSUER=$APPSTORE_ISSUER"
-          } >> "$GITHUB_ENV"
-
-      - name: Build (Cocos CLI -> Xcode -> IPA)
-        env:
-          STAGE: ${{ inputs.dry_run && 'sim' || 'ipa' }}
-        run: ./tools/build_ios.sh
-
-      - name: Stage artifact
-        if: ${{ !inputs.dry_run }}
-        run: |
-          set -euo pipefail
-          mkdir -p dist
-          cp "export/ios/jellycube3d-$VERSION.ipa" "dist/jellycube3d-$VERSION+$BUILD.ipa"
-          (cd dist && shasum -a 256 "jellycube3d-$VERSION+$BUILD.ipa" > "jellycube3d-$VERSION+$BUILD.ipa.sha256")
-
-      - uses: actions/upload-artifact@v4
-        if: ${{ !inputs.dry_run }}
-        with:
-          name: ios-release
-          path: |
-            dist/*.ipa
-            dist/*.sha256
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Upload to TestFlight
-        if: ${{ !inputs.dry_run }}
-        run: |
-          set -euo pipefail
-          test -f "$HOME/.appstoreconnect/private_keys/AuthKey_$APPSTORE_KEY_ID.p8"
-          xcrun altool --upload-app --type ios \
-            --file "dist/jellycube3d-$VERSION+$BUILD.ipa" \
-            --apiKey "$APPSTORE_KEY_ID" --apiIssuer "$APPSTORE_ISSUER" --output-format json
-
-      - name: Attach What's New to the App Store version
-        if: ${{ !inputs.dry_run }}
-        run: |
-          python3 -m pip install --quiet --break-system-packages 'PyJWT[crypto]' \
-            || python3 -m pip install --quiet --user 'PyJWT[crypto]'
-          python3 tools/asc_set_whatsnew.py --bundle tech.zhongbei.jellycube3d --version "$VERSION"
-
-      - name: Verify Apple processing
-        if: ${{ !inputs.dry_run }}
-        run: |
-          python3 -m pip install --quiet --break-system-packages 'PyJWT[crypto]' \
-            || python3 -m pip install --quiet --user 'PyJWT[crypto]'
-          python3 tools/asc_verify_build.py --bundle tech.zhongbei.jellycube3d --build "$BUILD"
-
-      - name: Remove signing material
-        if: ${{ always() }}
-        run: |
-          security delete-keychain "$RUNNER_TEMP/mobile-signing.keychain-db" >/dev/null 2>&1 || true
-          rm -f "$RUNNER_TEMP/distribution.p12" \
-            "$HOME/.appstoreconnect/private_keys/AuthKey_$APPSTORE_KEY_ID.p8"
+          echo "::warning::Cocos Creator download attempt $attempt was incomplete"
+          sleep 15
+        done
+        unzip -tq /tmp/cocos.zip
+        unzip -q /tmp/cocos.zip -d "$HOME/cocos-creator"
+    - name: Register Cocos Creator
+      run: |
+        set -euo pipefail
+        COCOS="$HOME/cocos-creator/CocosCreator.app/Contents/MacOS/CocosCreator"
+        test -x "$COCOS"
+        echo "COCOS=$COCOS" >> "$GITHUB_ENV"
+    - name: Prepare native tools
+      run: |
+        set -eu
+        echo "WOOL_JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+        echo "COCOS_CREATOR_PATH=$COCOS" >> "$GITHUB_ENV"
+        command -v pod
+        if ! ruby -rxcodeproj -e '' 2>/dev/null; then
+          echo "GEM_PATH=$(brew --prefix cocoapods)/libexec:$(gem env gempath)" >> "$GITHUB_ENV"
+        fi
+        python3 -m venv "$RUNNER_TEMP/py"
+        "$RUNNER_TEMP/py/bin/pip" install -q "PyJWT[crypto]" pillow
+        echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"
+    - name: Load the matching game configuration
+      run: python3 tools/restore_services.py
+      env:
+        GAME_ADMOB_B64: ${{ secrets.GAME_ADMOB_B64 }}
+        GAME_FIREBASE_ANDROID_B64: ${{ secrets.GAME_FIREBASE_ANDROID_B64 }}
+        GAME_FIREBASE_IOS_B64: ${{ secrets.GAME_FIREBASE_IOS_B64 }}
+        GAME_FIREBASE_PROJECT_B64: ${{ secrets.GAME_FIREBASE_PROJECT_B64 }}
+    - name: Set up Android signing
+      env:
+        KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      run: |
+        set -euo pipefail
+        umask 077
+        if [[ -z "$KEYSTORE_B64" || -z "$KEYSTORE_PASSWORD" || -z "$KEY_ALIAS" ]]; then
+          echo "::error::Configure ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, and ANDROID_KEY_ALIAS secrets"
+          exit 1
+        fi
+        printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/jellycube3d-upload.jks"
+        {
+          echo "KEYSTORE=$RUNNER_TEMP/jellycube3d-upload.jks"
+          echo "KEYSTORE_PASS=$KEYSTORE_PASSWORD"
+          echo "KEYSTORE_USER=$KEY_ALIAS"
+          echo "KEY_PASS=${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+        } >> "$GITHUB_ENV"
+    - name: Build Android
+      run: bash tools/build_android.sh
+      env:
+        STAGE: release
+        GRADLE_OPTS: -Dorg.gradle.daemon=false
+        TARGET_SDK: '36'
+        COMPILE_SDK: '36'
+    - name: Import Apple distribution signing
+      env:
+        CERT_P12: ${{ secrets.APPLE_DISTRIBUTION_CERT_P12 }}
+        CERT_PASSWORD: ${{ secrets.APPLE_DISTRIBUTION_CERT_PASSWORD }}
+        SIGNING_IDENTITY_SECRET: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      run: |
+        set -euo pipefail
+        umask 077
+        if [[ -z "$CERT_P12" || -z "$CERT_PASSWORD" ]]; then
+          echo "::error::APPLE_DISTRIBUTION_CERT_* secrets are not configured"
+          exit 1
+        fi
+        KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+        export KEYCHAIN_PASSWORD
+        echo "::add-mask::$KEYCHAIN_PASSWORD"
+        echo "KEYCHAIN_PASSWORD=$KEYCHAIN_PASSWORD" >> "$GITHUB_ENV"
+        KEYCHAIN="$RUNNER_TEMP/mobile-signing.keychain-db"
+        security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+        security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+        security set-keychain-settings -lut 21600 "$KEYCHAIN"
+        security list-keychains -d user -s "$KEYCHAIN" "$HOME/Library/Keychains/login.keychain-db"
+        printf '%s' "$CERT_P12" | base64 -d > "$RUNNER_TEMP/distribution.p12"
+        security import "$RUNNER_TEMP/distribution.p12" -P "$CERT_PASSWORD" \
+          -k "$KEYCHAIN" -T /usr/bin/codesign
+        security set-key-partition-list -S apple-tool:,apple:,codesign: -s \
+          -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+        security find-identity -v -p codesigning "$KEYCHAIN"
+        if [[ -n "$SIGNING_IDENTITY_SECRET" ]]; then
+          echo "SIGNING_IDENTITY=$SIGNING_IDENTITY_SECRET" >> "$GITHUB_ENV"
+        fi
+    - name: Write the ASC API key (provisioning + altool)
+      run: |
+        set -euo pipefail
+        if [[ -z "$APPSTORE_KEY_ID" || -z "$APPSTORE_ISSUER" || -z "$APPSTORE_PRIVATE_KEY" ]]; then
+          echo "::error::APPLE_API_* secrets are not configured"
+          exit 1
+        fi
+        mkdir -p "$HOME/.appstoreconnect/private_keys" "$RUNNER_TEMP/asc"
+        printf '%s\n' "$APPSTORE_PRIVATE_KEY" \
+          > "$HOME/.appstoreconnect/private_keys/AuthKey_$APPSTORE_KEY_ID.p8"
+        chmod 600 "$HOME/.appstoreconnect/private_keys/AuthKey_$APPSTORE_KEY_ID.p8"
+        cp "$HOME/.appstoreconnect/private_keys/AuthKey_$APPSTORE_KEY_ID.p8" \
+          "$RUNNER_TEMP/asc/AuthKey_$APPSTORE_KEY_ID.p8"
+        {
+          echo "ASC_KEY_PATH=$RUNNER_TEMP/asc/AuthKey_$APPSTORE_KEY_ID.p8"
+          echo "ASC_KEY_ID=$APPSTORE_KEY_ID"
+          echo "ASC_ISSUER=$APPSTORE_ISSUER"
+        } >> "$GITHUB_ENV"
+      env: &id001
+        APPSTORE_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        APPSTORE_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+        APPSTORE_ISSUER: ${{ secrets.APPLE_API_ISSUER_ID }}
+    - name: Build iOS
+      run: bash tools/build_ios.sh
+      env:
+        STAGE: ipa
+    - name: Check both signed builds before distribution
+      run: |
+        set -eu
+        mkdir -p dist
+        cp export/ios/jellycube3d-$VERSION.ipa "dist/jellycube3d-$VERSION+$BUILD.ipa"
+        cp export/android/jellycube3d-release.aab "dist/jellycube3d-$VERSION+$BUILD.aab"
+        python3 tools/verify_packages.py dist/*.ipa dist/*.aab
+        shasum -a 256 dist/*.ipa dist/*.aab >>"$GITHUB_STEP_SUMMARY"
+    - name: Upload to TestFlight
+      run: |
+        set -euo pipefail
+        test -f "$HOME/.appstoreconnect/private_keys/AuthKey_$APPSTORE_KEY_ID.p8"
+        xcrun altool --upload-app --type ios \
+          --file "dist/jellycube3d-$VERSION+$BUILD.ipa" \
+          --apiKey "$APPSTORE_KEY_ID" --apiIssuer "$APPSTORE_ISSUER" --output-format json
+      env:
+        APPSTORE_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+        APPSTORE_ISSUER: ${{ secrets.APPLE_API_ISSUER_ID }}
+      id: apple
+    - name: Upload to Google Play (internal track)
+      env:
+        GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+      run: |
+        python3 tools/play_upload_release.py \
+          --package tech.zhongbei.jellycube3d \
+          --aab "dist/jellycube3d-$VERSION+$BUILD.aab" \
+          --version "$VERSION"
+      if: ${{ !cancelled() && (steps.apple.outcome == 'success' || steps.apple.outcome == 'failure') }}
+    - name: Verify Apple processing
+      run: |
+        python3 tools/asc_verify_build.py --bundle tech.zhongbei.jellycube3d --build "$BUILD"
+      env: *id001
+      if: ${{ !cancelled() && steps.apple.outcome == 'success' }}
+    - name: Remove temporary configuration and signed packages
+      run: |-
+        rm -f "$RUNNER_TEMP/"*-upload.jks "$RUNNER_TEMP/distribution.p12" "$HOME/.appstoreconnect/private_keys/"AuthKey_*.p8
+        security delete-keychain "$RUNNER_TEMP/mobile-signing.keychain-db" 2>/dev/null || true
+        rm -rf "$RUNNER_TEMP/asc" "$GITHUB_WORKSPACE/firebase" "$GITHUB_WORKSPACE/dist" "$GITHUB_WORKSPACE/export"
+        git restore --worktree -- .
+        git clean -ffdx -q
+      if: always()
