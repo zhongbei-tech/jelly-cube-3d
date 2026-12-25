@@ -21,6 +21,12 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 150
     steps:
+    - name: Check macOS build host
+      run: |
+        test "$RUNNER_OS" = macOS
+        for bin in /usr/local/bin /opt/homebrew/bin /opt/homebrew/opt/ruby/bin; do
+          if [[ -d "$bin" ]]; then echo "$bin" >> "$GITHUB_PATH"; fi
+        done
     - uses: actions/checkout@v4
       with:
         persist-credentials: false
@@ -54,36 +60,42 @@ jobs:
       id: cocos-cache
       uses: actions/cache/restore@v4
       with:
-        path: ~/cocos-creator
+        path: ${{ runner.temp }}/cocos-creator
         key: cocos-creator-${{ env.COCOS_VERSION }}-mac
     - name: Download Cocos Creator
       if: steps.cocos-cache.outputs.cache-hit != 'true'
       run: |
         set -euo pipefail
-        mkdir -p "$HOME/cocos-creator"
+        mkdir -p "$RUNNER_TEMP/cocos-creator"
+        editor="/Applications/Cocos/Creator/$COCOS_VERSION/CocosCreator.app"
+        if [[ -x "$editor/Contents/MacOS/CocosCreator" ]]; then
+          echo "LOCAL_EDITOR=true" >> "$GITHUB_ENV"
+          ditto "$editor" "$RUNNER_TEMP/cocos-creator/CocosCreator.app"
+          exit 0
+        fi
         URL="https://download.cocos.com/CocosCreator/v${COCOS_VERSION}/${COCOS_ZIP}"
         for attempt in 1 2 3 4 5; do
-          curl -L --fail -C - -o /tmp/cocos.zip "$URL" || true
-          if unzip -tq /tmp/cocos.zip >/dev/null 2>&1; then
+          curl -L --fail -C - -o "$RUNNER_TEMP/cocos.zip" "$URL" || true
+          if unzip -tq "$RUNNER_TEMP/cocos.zip" >/dev/null 2>&1; then
             echo "Cocos Creator archive verified"
             break
           fi
           echo "::warning::Cocos Creator download attempt $attempt was incomplete"
           sleep 15
         done
-        unzip -tq /tmp/cocos.zip
-        unzip -q /tmp/cocos.zip -d "$HOME/cocos-creator"
+        unzip -tq "$RUNNER_TEMP/cocos.zip"
+        unzip -q "$RUNNER_TEMP/cocos.zip" -d "$RUNNER_TEMP/cocos-creator"
     - name: Register Cocos Creator
       run: |
         set -euo pipefail
-        COCOS="$HOME/cocos-creator/CocosCreator.app/Contents/MacOS/CocosCreator"
+        COCOS="$RUNNER_TEMP/cocos-creator/CocosCreator.app/Contents/MacOS/CocosCreator"
         test -x "$COCOS"
         echo "COCOS=$COCOS" >> "$GITHUB_ENV"
     - name: Cache verified Cocos Creator
-      if: steps.cocos-cache.outputs.cache-hit != 'true'
+      if: steps.cocos-cache.outputs.cache-hit != 'true' && env.LOCAL_EDITOR != 'true'
       uses: actions/cache/save@v4
       with:
-        path: ~/cocos-creator
+        path: ${{ runner.temp }}/cocos-creator
         key: cocos-creator-${{ env.COCOS_VERSION }}-mac
     - name: Prepare native tools
       run: |
@@ -151,7 +163,11 @@ jobs:
         security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
         security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
         security set-keychain-settings -lut 21600 "$KEYCHAIN"
-        security list-keychains -d user -s "$KEYCHAIN" "$HOME/Library/Keychains/login.keychain-db"
+        python3 - "$KEYCHAIN" <<'PYTHON'
+        import subprocess as sp, sys, shlex
+        existing = shlex.split(sp.check_output(['security','list-keychains','-d','user'], text=True))
+        sp.run(['security','list-keychains','-d','user','-s',sys.argv[1],*existing], check=True)
+        PYTHON
         printf '%s' "$CERT_P12" | base64 -d > "$RUNNER_TEMP/distribution.p12"
         security import "$RUNNER_TEMP/distribution.p12" -P "$CERT_PASSWORD" \
           -k "$KEYCHAIN" -T /usr/bin/codesign
@@ -168,12 +184,10 @@ jobs:
           echo "::error::APPLE_API_* secrets are not configured"
           exit 1
         fi
-        mkdir -p "$HOME/.appstoreconnect/private_keys" "$RUNNER_TEMP/asc"
-        printf '%s\n' "$APPSTORE_PRIVATE_KEY" \
-          > "$HOME/.appstoreconnect/private_keys/AuthKey_$APPSTORE_KEY_ID.p8"
-        chmod 600 "$HOME/.appstoreconnect/private_keys/AuthKey_$APPSTORE_KEY_ID.p8"
-        cp "$HOME/.appstoreconnect/private_keys/AuthKey_$APPSTORE_KEY_ID.p8" \
-          "$RUNNER_TEMP/asc/AuthKey_$APPSTORE_KEY_ID.p8"
+        umask 077
+        mkdir -p "$RUNNER_TEMP/asc"
+        printf '%s\n' "$APPSTORE_PRIVATE_KEY" > "$RUNNER_TEMP/asc/AuthKey_$APPSTORE_KEY_ID.p8"
+        echo "API_PRIVATE_KEYS_DIR=$RUNNER_TEMP/asc" >> "$GITHUB_ENV"
         {
           echo "ASC_KEY_PATH=$RUNNER_TEMP/asc/AuthKey_$APPSTORE_KEY_ID.p8"
           echo "ASC_KEY_ID=$APPSTORE_KEY_ID"
@@ -198,7 +212,7 @@ jobs:
     - name: Upload to TestFlight
       run: |
         set -euo pipefail
-        test -f "$HOME/.appstoreconnect/private_keys/AuthKey_$APPSTORE_KEY_ID.p8"
+        test -s "$ASC_KEY_PATH"
         xcrun altool --upload-app --type ios \
           --file "dist/jellycube3d-$VERSION+$BUILD.ipa" \
           --apiKey "$APPSTORE_KEY_ID" --apiIssuer "$APPSTORE_ISSUER" --output-format json
@@ -222,7 +236,7 @@ jobs:
       if: ${{ !cancelled() && steps.apple.outcome == 'success' }}
     - name: Remove temporary configuration and signed packages
       run: |-
-        rm -f "$RUNNER_TEMP/"*-upload.jks "$RUNNER_TEMP/distribution.p12" "$HOME/.appstoreconnect/private_keys/"AuthKey_*.p8
+        rm -f "$RUNNER_TEMP/"*-upload.jks "$RUNNER_TEMP/distribution.p12"
         security delete-keychain "$RUNNER_TEMP/mobile-signing.keychain-db" 2>/dev/null || true
         rm -rf "$RUNNER_TEMP/asc" "$GITHUB_WORKSPACE/firebase" "$GITHUB_WORKSPACE/dist" "$GITHUB_WORKSPACE/export"
         git restore --worktree -- .
