@@ -17,12 +17,13 @@ if enabled
   phase=target.new_shell_script_build_phase('Game diagnostics symbols')
   phase.shell_script=<<~'SCRIPT'
     if [ "$CONFIGURATION" = Release ] && [ "$ACTION" = install ]; then
-      "${PODS_ROOT}/FirebaseCrashlytics/run" -gsp "${PROJECT_DIR}/GoogleService-Info.plist"
+      "${PODS_ROOT}/FirebaseCrashlytics/run" -gsp "${SCRIPT_INPUT_FILE_3}"
     fi
   SCRIPT
+  # Cocos sets PROJECT_DIR to native/engine/ios. Use the actual generated plist (input 3).
   phase.input_paths=['${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}',
     '${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}/Contents/Resources/DWARF/${TARGET_NAME}',
     '${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}/Contents/Info.plist',
-    '${PROJECT_DIR}/GoogleService-Info.plist','$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)']
+    File.join(dir, 'GoogleService-Info.plist'),'$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)']
 end
 project.save

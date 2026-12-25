@@ -27,7 +27,7 @@ jobs:
     - name: Verify tag and release notes
       run: |-
         set -eu
-        test "$GITHUB_REF_NAME" = "cocos-v$VERSION"
+        test "${GITHUB_REF_NAME%-ci.1}" = "cocos-v$VERSION"
         eval "$(python3 tools/set_versions.py get)"
         test "$VERSION" = "$version" && test "$BUILD" = "$build" || exit 1
         for dir in app-store play-store; do
@@ -52,7 +52,7 @@ jobs:
         fi
     - name: Restore Cocos Creator
       id: cocos-cache
-      uses: actions/cache@v4
+      uses: actions/cache/restore@v4
       with:
         path: ~/cocos-creator
         key: cocos-creator-${{ env.COCOS_VERSION }}-mac
@@ -79,6 +79,12 @@ jobs:
         COCOS="$HOME/cocos-creator/CocosCreator.app/Contents/MacOS/CocosCreator"
         test -x "$COCOS"
         echo "COCOS=$COCOS" >> "$GITHUB_ENV"
+    - name: Cache verified Cocos Creator
+      if: steps.cocos-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ~/cocos-creator
+        key: cocos-creator-${{ env.COCOS_VERSION }}-mac
     - name: Prepare native tools
       run: |
         set -eu

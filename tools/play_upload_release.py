@@ -7,6 +7,7 @@ import pathlib
 import sys
 import time
 import urllib.request
+import urllib.error
 
 NOTES_ROOT = pathlib.Path(__file__).resolve().parent.parent / 'release/play-store/release-notes'
 
@@ -82,7 +83,15 @@ def main() -> int:
                 'versionCodes': [code], 'status': 'completed', 'releaseNotes': notes}
     call('PUT', f'/edits/{edit}/tracks/internal',
          {'track': 'internal', 'releases': [internal]})
-    call('POST', f'/edits/{edit}:commit?changesNotSentForReview=true')
+    # Only this internal track was edited. Some Play accounts disallow this flag.
+    try:
+        call('POST', f'/edits/{edit}:commit?changesNotSentForReview=true')
+    except urllib.error.HTTPError as exc:
+        message = exc.read().decode('utf-8', errors='replace').lower()
+        if (exc.code != 400 or 'changesnotsentforreview' not in message or
+                not any(term in message for term in ('must not be set', 'cannot be set', 'not allowed'))):
+            raise
+        call('POST', f'/edits/{edit}:commit')
 
     # Read back on a fresh edit: commit failures discard the whole edit, so a
     # successful read is the real confirmation.
